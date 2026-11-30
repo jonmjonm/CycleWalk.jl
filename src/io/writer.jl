@@ -100,7 +100,7 @@ weight, recorded in the Atlas header: the default `Int64` suits ordinary MCMC ru
 
 `atlas_format_version` is the Atlas format version to write, `1` (the default) or `2`; the
 two differ only in how each map's district assignment is stored (see AtlasIO's
-atlas_format.md). Version 2 needs AtlasIO 0.2.6 or later. When appending it
+atlas_format.md). When appending it
 must match the version of the existing Atlas.
 
 Execution metadata is also stamped automatically (see
@@ -146,9 +146,6 @@ function Writer(
     # checked before the output file is opened, so a bad value truncates nothing
     atlas_format_version in (1, 2) ||
         throw(ArgumentError("atlas_format_version must be 1 or 2, got $atlas_format_version"))
-    atlas_format_version == 1 || pkgversion(AtlasIO) >= v"0.2.6" ||
-        throw(ArgumentError("atlas_format_version=2 needs AtlasIO 0.2.6 or later, but " *
-                            "$(pkgversion(AtlasIO)) is loaded"))
 
     graph = partition.graph
     scores = collect(measure.scores)
@@ -234,14 +231,11 @@ function Writer(
     return writer
 end
 
-# The format version of the Atlas at `path`, read from its header (line 2). Parsed
-# here rather than with `openAtlas`, whose result has no version before AtlasIO 0.2.1.
+# The format version of the Atlas at `path`, read from its header.
 function existing_format_version(path::AbstractString)
     io = smartOpen(String(path), "r")
     try
-        readline(io)    # the format banner
-        header = JSON.parse(readline(io))
-        return parse(Int, get(header, "formatVersion", "1"))
+        return parse(Int, openAtlas(io).formatVersion)
     catch e
         throw(ArgumentError("cannot append to $path: it does not start with an " *
                             "Atlas header ($(sprint(showerror, e)))"))
@@ -288,19 +282,14 @@ function write_header!(writer::Writer)
                               AtlasParam, MapParam;
                               weightType=writer.atlas.weightType)
     newAtlas(writer.atlas.io, atlasHeader, writer.atlas.atlasParam;
-             _format_kwargs(writer)...)
+             formatVersion=writer.atlas_format_version)
     writer.header_written = true
     return
 end
 
-# AtlasIO before 0.2.2 has no `formatVersion` keyword, so it is passed only for a
-# version other than 1, which every AtlasIO writes by default.
-_format_kwargs(writer::Writer) =
-    writer.atlas_format_version == 1 ? (;) : (; formatVersion=writer.atlas_format_version)
-
 # Every map goes to disk through here, so none can disagree with the header's version.
 add_map(writer::Writer, map) =
-    addMap(writer.atlas.io, map; _format_kwargs(writer)...)
+    addMap(writer.atlas.io, map; formatVersion=writer.atlas_format_version)
 
 """
     real_name() -> String

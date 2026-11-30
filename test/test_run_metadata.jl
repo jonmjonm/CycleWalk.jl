@@ -67,8 +67,6 @@
         end
     end
 
-    # reading a file's formatVersion, and writing version 2, need a recent AtlasIO
-    pkgversion(AIO) >= v"0.2.6" &&
     @testset "atlas_format_version sets the format of the header and every map" begin
         mktempdir() do dir
             for (kwargs, version) in (((;), "1"), ((; atlas_format_version=2), "2"))

@@ -272,7 +272,7 @@ Rules worth knowing:
 | `output_districting` | boolean | `true` | `false` drops the per-map node→district assignment, leaving only the recorded statistics. Much smaller files, but the plans themselves are gone — and a run cannot be extended from them. |
 | `io_mode` | string | `"w"` | `"w"` truncates, `"a"` appends to an existing Atlas (no second header is written, and `atlas_format_version` must match the file's). Map names restart at each run, and the same `thread_id` repeats the same samples; to continue a chain, see [Extending a finished run](#extending-a-finished-run). |
 | `description` | string | `""` | Free text recorded in the Atlas header. |
-| `atlas_format_version` | integer | `1` | Atlas format version to write, `1` or `2`. They differ only in how each map's district assignment is stored (see AtlasIO's [atlas_format.md](https://github.com/jonmjonm/AtlasIO.jl/blob/main/atlas_format.md)). `2` makes smaller files and needs AtlasIO 0.2.6 or later, both to write and to read the plans. |
+| `atlas_format_version` | integer | `1` | Atlas format version to write, `1` or `2`. They differ only in how each map's district assignment is stored (see AtlasIO's [atlas_format.md](https://github.com/jonmjonm/AtlasIO.jl/blob/main/atlas_format.md)). `2` makes smaller files, but reading its plans needs a reader that knows version 2 (AtlasIO.jl 0.2.1 or later). |
 | `rng_seed_base` | integer | `454190` | Base RNG seed; see `thread_id`. |
 | `blas_threads` | integer | `0` | `0` leaves BLAS alone; a positive value pins BLAS threads. The spanning-forest log-determinant is BLAS-bound, so this can speed a single serial chain on large-district graphs. |
 

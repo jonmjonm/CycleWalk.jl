@@ -65,9 +65,7 @@ println("scanning $atlas_file ...")
 parent_io = smartOpen(atlas_file, "r")
 parent_atlas = openAtlas(parent_io)
 parent_ap = parent_atlas.atlasParam
-# AtlasIO before 0.2.1 knows only version 1 and has no such field
-parent_version = hasproperty(parent_atlas, :formatVersion) ?
-                 parse(Int, parent_atlas.formatVersion) : 1
+parent_version = parse(Int, parent_atlas.formatVersion)
 last_line = ""
 n_parent_maps = 0
 while !eof(parent_io)
