@@ -79,13 +79,15 @@ mutable struct Writer
     script_text::Union{String, Nothing}
     include_data::Union{OrderedDict{String, Any}, Nothing}
     config_text::Union{String, Nothing}
+    atlas_format_version::Int
 end
 
 """
     Writer(measure, constraints, partition, output_file_path; output_districting=true,
            description="", time_stamp=string(Dates.now()), io_mode="w",
            additional_parameters=Dict{String,Any}(), weight_type=Int64,
-           write_header=true, max_include_bytes=MAX_INCLUDE_BYTES)
+           write_header=true, max_include_bytes=MAX_INCLUDE_BYTES,
+           atlas_format_version=1)
 
 Open `output_file_path` (`.jsonl` or `.jsonl.gz`) and write the Atlas header,
 recording the measure's energies and weights, the population bounds and constraint
@@ -95,6 +97,11 @@ close with [`close_writer`](@ref). `weight_type` is the type of each map's sampl
 weight, recorded in the Atlas header: the default `Int64` suits ordinary MCMC runs
 (every map has weight 1); pass `Float64` when maps carry real-valued weights, as in
 [`run_annealed_importance_sampling!`](@ref).
+
+`atlas_format_version` is the Atlas format version to write, `1` (the default) or `2`; the
+two differ only in how each map's district assignment is stored (see AtlasIO's
+atlas_format.md). Version 2 needs AtlasIO 0.2.6 or later. When appending it
+must match the version of the existing Atlas.
 
 Execution metadata is also stamped automatically (see
 [`stamp_execution_metadata!`](@ref)): the running `"user"`, the `"julia_version"`, the
@@ -108,10 +115,11 @@ If `config_file` names an existing file, its full contents are read and appended
 overwritten by other header data. If `config_file` is `nothing` or does not point to an
 existing file, this is silently skipped.
 
-Pass `write_header=false` when appending maps to an Atlas that already carries a header
-(`io_mode="a"`): the header is then treated as already present and none is emitted, so
-the appended maps continue the existing file rather than embedding a second header
-block in its middle. The `atlasParam` assembled here is still built (and reachable as
+With `io_mode="a"`, appending to a file that already has content writes no second
+header: the maps continue the existing Atlas, whose format version must match
+`atlas_format_version`. Appending to a missing or empty file writes the header as
+usual. `write_header=false` suppresses the header in any case. When no header is
+written, the `atlasParam` assembled here is still built (and reachable as
 `writer.atlas.atlasParam`) but never reaches disk, so a run that appends cannot record
 anything about itself in the file's header — see `examples/run_cyclewalk_extend.jl`,
 which writes a sidecar lineage file in that mode.
@@ -131,9 +139,17 @@ function Writer(
     include_script::Bool=true,
     config_file::Union{String, Nothing}=nothing,
     write_header::Bool=true,
-    max_include_bytes::Int=MAX_INCLUDE_BYTES
+    max_include_bytes::Int=MAX_INCLUDE_BYTES,
+    atlas_format_version::Integer=1
     # proposal_diagnostics::Dict=Dict()
 )
+    # checked before the output file is opened, so a bad value truncates nothing
+    atlas_format_version in (1, 2) ||
+        throw(ArgumentError("atlas_format_version must be 1 or 2, got $atlas_format_version"))
+    atlas_format_version == 1 || pkgversion(AtlasIO) >= v"0.2.6" ||
+        throw(ArgumentError("atlas_format_version=2 needs AtlasIO 0.2.6 or later, but " *
+                            "$(pkgversion(AtlasIO)) is loaded"))
+
     graph = partition.graph
     scores = collect(measure.scores)
     energies = [measure.descriptions[e] for e in scores]
@@ -180,6 +196,17 @@ function Writer(
     # metadata into `atlasParam` first (see [`stamp_run_metadata!`](@ref)). The header
     # is written exactly once, at the top of the run — before any map — with any manual
     # write and `close_writer` guarding it as a safety net.
+    # An Atlas has one header, so an append to a file with content must not add
+    # another. Checked before opening, so a refused append leaves the file untouched.
+    appending = startswith(io_mode, "a") && isfile(output_file_path) &&
+                filesize(output_file_path) > 0
+    if appending
+        existing = existing_format_version(output_file_path)
+        existing == atlas_format_version || throw(ArgumentError(
+            "cannot append atlas_format_version=$atlas_format_version maps to " *
+            "$output_file_path, which is version $existing"))
+    end
+
     io = smartOpen(output_file_path, io_mode)
 
     atlas = Atlas{AtlasParam}(io, description, time_stamp, atlasParam, MapParam,
@@ -188,12 +215,13 @@ function Writer(
 
     node_map = get_node_map(partition.node_col, partition)
 
-    # `header_written=true` up front (write_header=false) marks the header as already
-    # present in the file, which is what suppresses it for an append.
+    # `header_written=true` up front marks the header as already present in the file,
+    # which is what suppresses it.
     writer = Writer(atlas, MapParam(), map_output_data, output_districting,
                     node_map, partition.node_col,
-                    PathRecorder[], path_target_points, !write_header,
-                    nothing, nothing, nothing)#, proposal_diagnostics)
+                    PathRecorder[], path_target_points,
+                    appending || !write_header,
+                    nothing, nothing, nothing, atlas_format_version)#, proposal_diagnostics)
     stamp_execution_metadata!(writer; include_script=include_script,
                               max_include_bytes=max_include_bytes)
     if config_file !== nothing && isfile(config_file)
@@ -204,6 +232,22 @@ function Writer(
         end
     end
     return writer
+end
+
+# The format version of the Atlas at `path`, read from its header (line 2). Parsed
+# here rather than with `openAtlas`, whose result has no version before AtlasIO 0.2.1.
+function existing_format_version(path::AbstractString)
+    io = smartOpen(String(path), "r")
+    try
+        readline(io)    # the format banner
+        header = JSON.parse(readline(io))
+        return parse(Int, get(header, "formatVersion", "1"))
+    catch e
+        throw(ArgumentError("cannot append to $path: it does not start with an " *
+                            "Atlas header ($(sprint(showerror, e)))"))
+    finally
+        close(io)
+    end
 end
 
 """
@@ -243,10 +287,20 @@ function write_header!(writer::Writer)
     atlasHeader = AtlasHeader(writer.atlas.description, writer.atlas.date,
                               AtlasParam, MapParam;
                               weightType=writer.atlas.weightType)
-    newAtlas(writer.atlas.io, atlasHeader, writer.atlas.atlasParam)
+    newAtlas(writer.atlas.io, atlasHeader, writer.atlas.atlasParam;
+             _format_kwargs(writer)...)
     writer.header_written = true
     return
 end
+
+# AtlasIO before 0.2.2 has no `formatVersion` keyword, so it is passed only for a
+# version other than 1, which every AtlasIO writes by default.
+_format_kwargs(writer::Writer) =
+    writer.atlas_format_version == 1 ? (;) : (; formatVersion=writer.atlas_format_version)
+
+# Every map goes to disk through here, so none can disagree with the header's version.
+add_map(writer::Writer, map) =
+    addMap(writer.atlas.io, map; _format_kwargs(writer)...)
 
 """
     real_name() -> String
@@ -590,7 +644,7 @@ Build and return the Atlas `Map` that [`output`](@ref) would write for the curre
 touching the writer's file or its reusable buffers. Every container in the returned
 map is freshly allocated, so this is safe to call concurrently from several tasks
 sharing one `Writer` (each with its own `partition` and `run_diagnostics`); only
-the eventual `addMap` call must be serialized.
+the eventual `add_map` call must be serialized.
 """
 function build_output_map(
     writer::Writer,
@@ -654,7 +708,7 @@ function output(
 ##########
 
     try
-        addMap(writer.atlas.io, map)
+        add_map(writer, map)
     catch e
         @show writer.map_param
         @show count

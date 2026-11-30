@@ -62,7 +62,7 @@ ensure_writable(derived_params.output_file_path, derived_params.io_mode;
         geo_units, measure_scores, measure_specs, measure_params, writer_stats,
         area_col, node_border_col,
         edge_perimeter_col, compress, output_districting, io_mode,
-        description, rng_seed_base, blas_threads,
+        description, atlas_format_version, rng_seed_base, blas_threads,
         rng_seed, steps, outfreq, atlasName, output_file_path, pctGraphPath,
         ad_param = derived_params
 

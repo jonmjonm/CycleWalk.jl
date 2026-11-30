@@ -179,9 +179,9 @@ function emit_maps!(writers::Union{Vector{Writer},Writer,Nothing},
             "pt/round"      => round,
         )
         name = "round" * string(round) * "_beta" * string(k)
-        addMap(writer.atlas.io,
-              build_output_map(writer, replica.state, name, 1, replica.diagnostics;
-                               extra_data=extra))
+        add_map(writer,
+                build_output_map(writer, replica.state, name, 1, replica.diagnostics;
+                                 extra_data=extra))
     end
     return nothing
 end

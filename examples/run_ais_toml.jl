@@ -80,6 +80,7 @@ blas_threads        = Int(get(params["run"], "blas_threads", 0))
 output_districting  = get(params["run"], "output_districting", true)
 io_mode             = get(params["run"], "io_mode", "w")
 description         = get(params["run"], "description", "")
+atlas_format_version = get(params["run"], "atlas_format_version", 1)
 compress            = "compress" in keys(params["run"]) ? "."*params["run"]["compress"] : ""
 writer_stats        = get(params["run"], "writer_stats", ["get_isoperimetric_scores"])
 
@@ -155,7 +156,8 @@ writer = Writer(measure, constraints, partition, output_file_path;
                 additional_parameters=ad_param, weight_type=Float64,
                 output_districting=output_districting,
                 io_mode=io_mode, description=description,
-                config_file=ARGS[1])
+                config_file=ARGS[1],
+                atlas_format_version=atlas_format_version)
 for stat in writer_stats
     push_writer!(writer, getfield(CycleWalk, Symbol(stat)))
 end

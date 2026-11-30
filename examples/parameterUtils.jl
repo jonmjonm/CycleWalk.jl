@@ -71,6 +71,7 @@ function derive_params(
     output_districting = get(params["run"], "output_districting", true) # write per-map node→district
     io_mode            = get(params["run"], "io_mode", "w")             # "w" (truncate) or "a" (append)
     description        = get(params["run"], "description", "")          # recorded in the Atlas header
+    atlas_format_version = get(params["run"], "atlas_format_version", 1) # Atlas format version, 1 or 2
     rng_seed_base      = get(params["run"], "rng_seed_base", 454190)    # base RNG seed (see rng_seed below)
     blas_threads       = Int(get(params["run"], "blas_threads", 0))     # 0 = leave BLAS default; else pin
     run_diagnostics_flag = params["run"]["run_diagnostics"]
@@ -121,7 +122,7 @@ function derive_params(
             geo_units, measure_scores, measure_specs, measure_params, writer_stats,
             area_col, node_border_col,
             edge_perimeter_col, compress, output_districting, io_mode,
-            description, rng_seed_base, blas_threads, run_diagnostics_flag,
+            description, atlas_format_version, rng_seed_base, blas_threads, run_diagnostics_flag,
             rng_seed, steps, outfreq, atlasName, output_file_path, pctGraphPath,
             ad_param)
 end

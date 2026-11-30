@@ -65,6 +65,9 @@ println("scanning $atlas_file ...")
 parent_io = smartOpen(atlas_file, "r")
 parent_atlas = openAtlas(parent_io)
 parent_ap = parent_atlas.atlasParam
+# AtlasIO before 0.2.1 knows only version 1 and has no such field
+parent_version = hasproperty(parent_atlas, :formatVersion) ?
+                 parse(Int, parent_atlas.formatVersion) : 1
 last_line = ""
 n_parent_maps = 0
 while !eof(parent_io)
@@ -364,7 +367,10 @@ writer = Writer(measure, constraints, partition, output_file_path;
                 io_mode=(mode == :append ? "a" : "w"),
                 write_header=(mode != :append),
                 description=description,
-                config_file=config_file)
+                config_file=config_file,
+                # an extension keeps the parent's format, whatever the config says:
+                # :append and :rewrite put both sets of maps in one file
+                atlas_format_version=parent_version)
 temp_config === nothing || rm(temp_config, force=true)
 for stat in writer_stats
     fnct = getfield(CycleWalk, Symbol(stat))
