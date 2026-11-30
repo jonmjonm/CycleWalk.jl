@@ -134,6 +134,7 @@ writer_stats        = get(params["run"], "writer_stats", String[])
 seed                = UInt64(get(params["run"], "seed", 0x5A1D0007))
 output_districting  = get(params["run"], "output_districting", true)
 description         = get(params["run"], "description", "")
+atlas_format_version = get(params["run"], "atlas_format_version", 1)
 compress            = "compress" in keys(params["run"]) ? "." * params["run"]["compress"] : ""
 nthreads            = Threads.nthreads()
 
@@ -231,7 +232,8 @@ function build_writer(path)
     ensure_writable(path, "w"; overwrite=overwrite_output)
     w = Writer(measure, constraints, partition, path;
               output_districting=output_districting, description=description,
-              config_file=args[:toml_config_file])
+              config_file=args[:toml_config_file],
+              atlas_format_version=atlas_format_version)
     for stat in writer_stats
         push_writer!(w, getfield(CycleWalk, Symbol(stat)))
     end

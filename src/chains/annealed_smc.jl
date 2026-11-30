@@ -442,10 +442,10 @@ function run_annealed_smc!(
     # every particle each collect_every steps (option-1 amplification). Serial write.
     if writer !== nothing
         write_particles = (suffix) -> for i in 1:n_particles
-            addMap(writer.atlas.io,
-                   build_output_map(writer, particles[i].state,
-                                    "particle" * string(i) * suffix,
-                                    particles[i].logW, run_diagnostics))
+            add_map(writer,
+                    build_output_map(writer, particles[i].state,
+                                     "particle" * string(i) * suffix,
+                                     particles[i].logW, run_diagnostics))
         end
         if collect_steps <= 0
             write_particles("")                   # "particle<i>" — one map/particle

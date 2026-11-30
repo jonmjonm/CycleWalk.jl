@@ -228,7 +228,7 @@ function run_annealed_importance_sampling!(
         for (idx, out_map) in map_channel
             pending[idx] = out_map
             while haskey(pending, next_map)
-                addMap(writer.atlas.io, pop!(pending, next_map))
+                add_map(writer, pop!(pending, next_map))
                 next_map += 1
             end
         end

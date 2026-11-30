@@ -202,6 +202,10 @@ way you would tune a thinning interval on any MH chain.
 
 ## Output files
 
+`[run] atlas_format_version` (`1`, the default, or `2`) sets the Atlas format version
+of the output file; see the
+[`[run]` reference](run_cyclewalk_toml.md#run--output-seeding-diagnostics).
+
 The filename tag encodes `particles`, `blocks`, `rejuv`, thread count, `temper` mode (if
 `"path"`), `collect_steps`/`collect_every` (if amplifying), and every `[measure]`
 parameter actually referenced — so two runs differing in any of these never collide, and

@@ -67,6 +67,64 @@
         end
     end
 
+    @testset "atlas_format_version sets the format of the header and every map" begin
+        mktempdir() do dir
+            for (kwargs, version) in (((;), "1"), ((; atlas_format_version=2), "2"))
+                path = joinpath(dir, "v$version.jsonl.gz")
+                p = fresh_partition(1)
+                m = make_measure()
+                w = Writer(m, constraints, p, path; kwargs...)
+                run_metropolis_hastings!(p, proposal, m, 200,
+                                         PCG.PCGStateOneseq(UInt64, 1);
+                                         writer=w, output_freq=100)
+                close_writer(w)
+
+                io = AIO.smartOpen(path, "r")
+                atlas = AIO.openAtlas(io)
+                # nextMaps rejects a map not in the header's version
+                maps = AIO.nextMaps(atlas)
+                close(io)
+                @test atlas.formatVersion == version
+                @test length(maps) == 3
+                @test all(!isempty(mp.districting) for mp in maps)
+            end
+
+            p = fresh_partition(1)
+            path = joinpath(dir, "bad.jsonl.gz")
+            @test_throws ArgumentError Writer(make_measure(), constraints, p, path;
+                                              atlas_format_version=3)
+            @test !isfile(path)
+        end
+    end
+
+    @testset "io_mode=\"a\" appends maps without a second header" begin
+        mktempdir() do dir
+            path = joinpath(dir, "append.jsonl.gz")
+            # the first pass appends to a file that is not there yet
+            for seed in (1, 2)
+                p = fresh_partition(seed)
+                m = make_measure()
+                w = Writer(m, constraints, p, path; io_mode="a")
+                run_metropolis_hastings!(p, proposal, m, 200,
+                                         PCG.PCGStateOneseq(UInt64, seed);
+                                         writer=w, output_freq=100)
+                close_writer(w)
+            end
+
+            io = AIO.smartOpen(path, "r")
+            maps = AIO.nextMaps(AIO.openAtlas(io))
+            close(io)
+            @test length(maps) == 6
+
+            # a version that differs from the file's is refused, leaving it as it was
+            before = read(path)
+            @test_throws ArgumentError Writer(make_measure(), constraints,
+                                              fresh_partition(3), path;
+                                              io_mode="a", atlas_format_version=2)
+            @test read(path) == before
+        end
+    end
+
     @testset "AIS stamps its tag and weight endpoints" begin
         mktempdir() do dir
             path = joinpath(dir, "ais.jsonl.gz")

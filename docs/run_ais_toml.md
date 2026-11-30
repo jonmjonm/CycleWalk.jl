@@ -180,6 +180,10 @@ different by design (a single base-chain trajectory).
 
 ## Output: log importance weights
 
+`[run] atlas_format_version` (`1`, the default, or `2`) sets the Atlas format version
+of the output file; see the
+[`[run]` reference](run_cyclewalk_toml.md#run--output-seeding-diagnostics).
+
 Each sample's map carries its log importance weight as the map's weight (`Writer`
 constructed with `weight_type=Float64`). The script prints, on completion:
 

@@ -130,6 +130,7 @@ writer_stats        = get(r, "writer_stats", ["get_isoperimetric_scores", "get_l
 seed                = UInt64(get(r, "seed", 0x5A1D0007))
 output_districting  = get(r, "output_districting", true)
 description         = get(r, "description", "")
+atlas_format_version = get(r, "atlas_format_version", 1)
 compress            = "compress" in keys(r) ? "." * r["compress"] : ""
 nthreads            = Threads.nthreads()
 
@@ -207,7 +208,8 @@ output_file_path = joinpath(outdir, atlasNameBase * tag * ".jsonl" * compress)
 ensure_writable(output_file_path, "w"; overwrite=overwrite_output)  # Writer defaults to "w"
 writer = Writer(measure, constraints, partition, output_file_path;
                 weight_type=Float64, output_districting=output_districting,
-                description=description, config_file=args[:toml_config_file])
+                description=description, config_file=args[:toml_config_file],
+                atlas_format_version=atlas_format_version)
 for stat in writer_stats
     push_writer!(writer, getfield(CycleWalk, Symbol(stat)))
 end
