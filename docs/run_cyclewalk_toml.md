@@ -13,6 +13,7 @@ reads.
 - [Quick start](#quick-start)
 - [A minimal configuration, line by line](#a-minimal-configuration-line-by-line)
 - [Running the BUD walk](#running-the-bud-walk)
+- [Mixing the cycle walk and the BUD walk](#mixing-the-cycle-walk-and-the-bud-walk)
 - [What the script does with it](#what-the-script-does-with-it)
 - [Configuration reference](#configuration-reference)
   - [`[plans]` — the map and the districts](#plans--the-map-and-the-districts)
@@ -119,6 +120,43 @@ moves, so there is no `two_cycle_walk_frac`, and lengths are plain chain steps.
 than ignored. `run_diagnostics` has no effect. Everything else in this document applies
 unchanged, including checkpoints. See
 [`examples/toml/param_ct_bud.toml`](../examples/toml/param_ct_bud.toml).
+
+## Mixing the cycle walk and the BUD walk
+
+With `proposal = "cycle_bud"` the two walks take turns:
+
+```toml
+[mcmc]
+proposal = "cycle_bud"
+steps = 1e5                  # chain steps, both walks together
+two_cycle_walk_frac = 0.1    # within the cycle walk steps
+bud_share = 0.2              # fraction of all steps that are BUD steps
+bud_block = 100              # BUD steps run each time the BUD walk is picked
+
+[run]
+out_freq = 1000              # chain steps
+```
+
+The BUD walk runs in blocks of `bud_block` steps, with random stretches of cycle walk
+steps between them (with the values above, 400 steps on average). Which comes next is
+drawn without looking at the current plan, so the target distribution is the same as
+for either walk alone. `bud_share` is an average: one run's fraction of BUD steps
+differs from it, noticeably so when the run holds only a few blocks.
+
+Each change of walk costs some bookkeeping, so avoid very short blocks. On the
+Connecticut example with `bud_share = 0.2`, a step cost about 5–7% more than the two
+walks do on their own with blocks of 100 or 1000, about 28% more with blocks of 10, and
+more than twice as much with blocks of 1.
+
+Lengths are chain steps, so `steps = 1e5` is not the same length as
+`cycle_walk_steps = 1e5`. `wilson_prob` and `updown_steps` apply to the BUD steps, and
+`run_diagnostics` to the cycle walk steps. See
+[`examples/toml/param_ct_cycle_bud.toml`](../examples/toml/param_ct_cycle_bud.toml).
+
+Mix the walks this way, not by listing both in one proposal mixture for
+`run_metropolis_hastings!` or by running one after the other on the same partition:
+the BUD walk leaves bookkeeping that the cycle walk cannot use, which can stop a run or
+produce an invalid plan.
 
 ## What the script does with it
 
@@ -238,7 +276,7 @@ weights themselves, such as `get_log_district_trees`, still see them.)
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `proposal` | string | `"cycle_walk"` | `"cycle_walk"` or `"bud"`. The two keys below belong to the cycle walk. |
+| `proposal` | string | `"cycle_walk"` | `"cycle_walk"`, `"bud"` or `"cycle_bud"`. The two keys below belong to the cycle walk. |
 | `cycle_walk_steps` | number | **required** | Two-tree cycle-walk steps to perform. Scientific notation (`1e6`) is fine — it is a float, and the total step count is rounded up. |
 | `two_cycle_walk_frac` | float in `[0,1]` | **required** | Fraction of proposals drawn as two-tree cycle walks; the remainder are one-tree internal forest walks. Outside `[0,1]` is an assertion error. |
 
@@ -249,6 +287,14 @@ For `proposal = "bud"` the keys are instead:
 | `steps` | number | **required** | Chain steps to perform. |
 | `wilson_prob` | float in `[0,1]` | `0.0` | Chance of redrawing the walk's marked tree before a step. |
 | `updown_steps` | integer | `0` | Otherwise, heat-bath updates of the marked tree before a step. |
+
+`proposal = "cycle_bud"` takes the keys of the BUD table, and also:
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `two_cycle_walk_frac` | float in `[0,1]` | **required** | As above, for the cycle walk steps. |
+| `bud_share` | float in `(0,1)` | **required** | Average fraction of all steps that are BUD steps. |
+| `bud_block` | integer | **required** | BUD steps run each time the BUD walk is picked. |
 
 ### `[measure]` — the target distribution
 
@@ -314,7 +360,7 @@ Rules worth knowing:
 | `outputDirectory` | array of strings | **required** | Path components of the output directory; created if missing. |
 | `thread_id` | integer | **required** | Identifies this chain: it seeds the RNG (`rng_seed_base + 15123*thread_id`) and appears in the file name. Run the same config with different `thread_id`s for independent chains. |
 | `cycle_walk_out_freq` | integer | **required** | Record a plan every this many *two-tree* steps. (Cycle walk.) |
-| `out_freq` | integer | **required** for `bud` | Record a plan every this many chain steps. (BUD walk.) |
+| `out_freq` | integer | **required** for `bud`, `cycle_bud` | Record a plan every this many chain steps. |
 | `run_diagnostics` | boolean | **required** | `true` attaches acceptance ratios, cycle lengths and changed-node counts to the cycle-walk proposal; they are written alongside each recorded plan. |
 | `writer_stats` | array of strings | `[]` | Observables recorded with every plan — see [Observables you can record](#observables-you-can-record). Read from `[run]`; also accepted in `[plans]` for older configs. |
 | `compress` | string | *none* | Appended to `.jsonl` as an extension. `"gz"` writes `.jsonl.gz` (gzip); omit the key for plain `.jsonl`. |
@@ -424,7 +470,8 @@ The name is assembled so that two runs with different settings cannot land on on
 
 A BUD walk run has `_budwalk` (plus `_wilson<p>` or `_updown<n>` when set) in place of
 `_cyclewalkVS_2treeCycleWalk_<frac>`, and `[plans.edge_weights]` adds
-`_edge<column><cross_scale>`.
+`_edge<column><cross_scale>`. A `cycle_bud` run has
+`_cyclebud<share>_block<n>_2treeCycleWalk_<frac>` there.
 
 The file lands in `joinpath(outputDirectory..., <name>)`.
 
@@ -565,8 +612,8 @@ julia --project=. run_cyclewalk_extend.jl output/grid/<atlas>.jsonl.gz \
 
 Adds samples to an existing Atlas, restarting from the last plan it recorded and reading
 the configuration back out of its header — so the extension derives its settings exactly
-as the original run did. For a BUD walk run, give the length as `--add_steps` (chain
-steps, as is `--burn_in`). `--burn_in` discards steps before recording resumes. An Atlas
+as the original run did. For a `bud` or `cycle_bud` run, give the length as `--add_steps`
+(chain steps, as is `--burn_in`). `--burn_in` discards steps before recording resumes. An Atlas
 records a districting rather than a spanning forest, so on restart a random forest is
 drawn consistent with the last recorded partition — the districting itself carries over
 unchanged from the atlas; only the forest coordinate is refreshed. The extension is
@@ -635,8 +682,8 @@ when restarting from an Atlas without a checkpoint.
 | `--set … the config has no [t] table` | Mistyped table name. |
 | `--gamma and --set measure.gamma both set the same value` | One or the other. |
 | `AssertionError: 0 ≤ two_cycle_walk_frac ≤ 1` | Exactly that. |
-| `… belongs to the cycle walk; the BUD walk takes mcmc.steps and run.out_freq` | A cycle-walk length key, or `-s`, in a BUD walk run. |
-| `--add_cycle_walk_steps does not apply to this run's walk` | Extending a BUD walk run takes `--add_steps`. |
+| `… does not apply to …, which takes mcmc.steps and run.out_freq` | A key of another walk, or `-s`, in a `bud` or `cycle_bud` run. |
+| `--add_cycle_walk_steps does not apply to this run's walk` | Extending a `bud` or `cycle_bud` run takes `--add_steps`. |
 | `derived column name "x" is not a string` / `derived column "x"'s expression … is not a string` | A `[plans.derive]` entry's name or expression isn't a TOML string. |
 | `derived column "x" collides with a column already on the graph …` | The name is already a raw column, or an earlier `[plans.derive]` entry in the same run. Pick a different name. |
 | `the expression "…" refers to "z", which is not a known column` | A `[plans.derive]` expression names a column that isn't one of the graph's raw columns — remember derived expressions can't reference each other, only raw columns. |

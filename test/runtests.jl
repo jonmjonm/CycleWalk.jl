@@ -156,6 +156,7 @@ tests = [
     "small_square_p88_weighted",
     "small_square_p88_polsby_popper",
     "small_square_p88_bud_walk", # uses helpers from the weighted/polsby_popper cases
+    "test_mixed_walk", # uses helpers from the bud walk and weighted cases
     "test_constraints",
     "test_budgeted_region_constraint",
     "test_budgeted_region_mfr_translation",

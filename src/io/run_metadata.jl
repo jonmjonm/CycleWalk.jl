@@ -27,6 +27,13 @@ function describe_proposal(proposal::Vector{Tuple{T, Function}}) where {T<:Real}
             for (w, f) in proposal]
 end
 
+# A mixed walk (see `run_mixed_walk!`): one entry per walk.
+function describe_proposal(walks::AbstractVector{<:NamedTuple})
+    return [Dict{String, Any}("share" => w.share, "block" => w.block,
+                              "proposal" => describe_proposal(w.proposal))
+            for w in walks]
+end
+
 # Label for one energy/score function: its measure description if set, else its name.
 function _score_label(measure::Measure, f::Function)
     d = get(measure.descriptions, f, "")
@@ -79,6 +86,32 @@ function metropolis_hastings_run_metadata(
     merge!(params, Dict{String, Any}(extra))
     return Dict{String, Any}(
         "chain.run"        => "standard metropolized CycleWalk",
+        "chain.parameters" => params,
+    )
+end
+
+"""
+    CycleWalk.mixed_walk_run_metadata(walks, steps; seed=nothing, output_freq=250)
+
+Build the run-metadata dict for a mixed-walk run (`CycleWalk.run_mixed_walk!`), which
+stamps it automatically.
+"""
+function mixed_walk_run_metadata(
+    walks::AbstractVector{<:NamedTuple},
+    steps::Union{Integer, Tuple{Integer, Integer}};
+    seed=nothing,
+    output_freq::Int=250,
+)
+    params = Dict{String, Any}(
+        "function"    => "run_mixed_walk!",
+        "steps"       => _total_steps(steps),
+        "output_freq" => output_freq,
+        "proposal"    => describe_proposal(walks),
+        "threads"     => Threads.nthreads(),
+    )
+    _maybe_seed!(params, seed)
+    return Dict{String, Any}(
+        "chain.run"        => "mixed-walk metropolized CycleWalk",
         "chain.parameters" => params,
     )
 end
