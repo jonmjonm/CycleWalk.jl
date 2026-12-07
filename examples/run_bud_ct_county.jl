@@ -7,10 +7,16 @@
 # districts, that cross county lines. The weight function lives in this script: it is
 # an example of a custom `edge_weight_func`, not part of the package.
 #
+# The weights only matter when gamma < 1. At gamma = 1 the measure divides each plan's
+# weighted tree count back out, so they cancel and have no effect on which plans are
+# sampled. This script therefore uses gamma = 0, the spanning-forest measure.
+#
 # The chain is run in blocks so the county splits can be recorded as it goes. Set
 # `cnty_scale = 1.0` for the unweighted measure to compare; raising it lowers the
-# number of (county, district) pieces, but modestly: the weights tilt the measure,
-# they do not forbid splits.
+# number of (county, district) pieces. The weights tilt the measure, they do not
+# forbid splits.
+#
+# The same run can be driven by a config file: see toml/param_ct_bud.toml.
 
 ## Activate the CycleWalk environment and load necessary packages
 import Pkg
@@ -21,7 +27,7 @@ using RandomNumbers
 using CycleWalk
 using Statistics
 
-gamma = 1.0 # 0 is spanning forest measure, 1 is partition
+gamma = 0.0 # 0 is spanning forest measure, 1 is partition (weights cancel)
 cnty_scale = 10.0 # Float64 > 1; cross-county edge weights are divided by this
 iso_weight = 0.0 # weight on the sum of isoperimetric ratios; i.e. Polsby-Popper
 
@@ -78,7 +84,7 @@ proposal = build_bud_walk(constraints)
 
 ## build measure
 measure = Measure()
-push_energy!(measure, get_log_spanning_forests, gamma) # add spanning forests energy
+push_energy!(measure, get_log_spanning_forests, gamma) # ignored when gamma is 0
 if iso_weight > 0
     push_energy!(measure, get_isoperimetric_score, iso_weight)
 end

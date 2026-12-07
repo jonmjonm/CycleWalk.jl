@@ -14,6 +14,9 @@
 # atlas alone. Pass --toml to supply a config file instead (only for atlases written
 # before config embedding, or to recover from a lost header).
 #
+# For a BUD walk run (`[mcmc] proposal = "bud"`) lengths are chain steps: use
+# --add_steps in place of --add_cycle_walk_steps, and --burn_in counts chain steps too.
+#
 # What is and is not carried across the seam:
 #   * the districting of the last recorded map is the starting plan;
 #   * the spanning forest is NOT stored in an atlas, so it is redrawn with Wilson's
@@ -60,6 +63,7 @@ include("parameterUtils.jl") # derive_params / print_params
 
 args = @dictarguments begin
     @argumentoptional Number add_cycle_walk_steps "--add_cycle_walk_steps" "-s"
+    @argumentoptional Number add_steps "--add_steps"
     @argumentdefault Number 0 burn_in "--burn_in" "-b"
     @argumentdefault String "segment" mode "--mode" "-m"
     @argumentoptional String toml_override "--toml"
@@ -206,22 +210,26 @@ else
 end
 
 # The extension runs the same target with the same graph — only the length changes.
-add_cycle_walk_steps = args[:add_cycle_walk_steps] !== nothing ?
-                       args[:add_cycle_walk_steps] : params["mcmc"]["cycle_walk_steps"]
-params["mcmc"]["cycle_walk_steps"] = add_cycle_walk_steps
+is_bud = get(params["mcmc"], "proposal", "cycle_walk") == "bud"
+add_flag, other_flag = is_bud ? (:add_steps, :add_cycle_walk_steps) :
+                                (:add_cycle_walk_steps, :add_steps)
+args[other_flag] === nothing || error(
+    "--$other_flag does not apply to this run's walk; use --$add_flag")
+length_param = is_bud ? "steps" : "cycle_walk_steps"
+args[add_flag] === nothing || (params["mcmc"][length_param] = args[add_flag])
 
 # The output directory of the parent config is irrelevant here: every mode writes
 # beside the parent atlas, so skip creating it.
 p = derive_params(params, toml_source; make_output_dir=false)
-@unpack gamma, iso_weight, two_cycle_walk_frac, num_dists, pop_dev, node_data,
-        pop_col, geo_units, measure_scores, measure_specs, measure_params,
-        writer_stats, area_col,
-        node_border_col, edge_perimeter_col, output_districting, description,
+@unpack two_cycle_walk_frac, num_dists, pop_dev, pop_col, measure_specs,
+        measure_params, writer_stats, output_districting, description,
         rng_seed_base, blas_threads, thread_id, steps, outfreq, pctGraphPath,
-        checkpoint_tag, save_checkpoint_flag, ad_param = p
+        checkpoint_tag, save_checkpoint_flag, length_key, run_length, ad_param = p
+unit = is_bud ? "steps" : "cycle-walk steps"
 
-burn_in_cycle_walk_steps = args[:burn_in]
-burn_in_steps = Int(ceil(burn_in_cycle_walk_steps/two_cycle_walk_frac))
+burn_in_length = args[:burn_in]
+burn_in_steps = Int(ceil(is_bud ? burn_in_length :
+                                  burn_in_length/two_cycle_walk_frac))
 
 # An append cannot update the parent's header, so after the first append the header
 # no longer describes the file: the sidecar written by the previous append is the
@@ -325,12 +333,12 @@ end
 # ---------------------------------------------------------------------------------
 if checkpoint !== nothing
     parent_seed = get(checkpoint.metadata, "rng_seed", nothing)
-    parent_steps = get(checkpoint.metadata, "cycle_walk_steps", nothing)
+    parent_steps = get(checkpoint.metadata, length_key, nothing)
     prior_history = Any[h for h in get(checkpoint.metadata, "chain.history", [])]
 elseif parent_lineage !== nothing
     # Continuing a chain of appends: the previous append's own record.
     parent_seed = get(parent_lineage, "rng_seed", nothing)
-    parent_steps = get(parent_lineage, "appended_cycle_walk_steps", nothing)
+    parent_steps = get(parent_lineage, "appended_"*length_key, nothing)
     prior_history = Any[h for h in get(parent_lineage, "chain.history", [])]
 else
     parent_seed = get(parent_ap, "rng_seed", nothing)
@@ -338,7 +346,7 @@ else
         cp = get(parent_ap, "chain.parameters", nothing)
         parent_seed = cp isa AbstractDict ? get(cp, "seed", nothing) : nothing
     end
-    parent_steps = get(parent_ap, "cycle_walk_steps", nothing)
+    parent_steps = get(parent_ap, length_key, nothing)
     prior_history = Any[h for h in get(parent_ap, "chain.history", [])]
 end
 
@@ -351,15 +359,15 @@ parent_record = Dict{String, Any}(
     "maps"                => n_parent_maps,
     "final_map"           => last_map_name,
     "final_recorded_step" => resume_step,
-    "cycle_walk_steps"    => parent_steps,
+    length_key            => parent_steps,
     "rng_seed"            => parent_seed,
 )
 chain_history = vcat(prior_history, Any[parent_record])
 
-cumulative_cycle_walk_steps = add_cycle_walk_steps
+cumulative_length = run_length
 for h in chain_history
-    s = get(h, "cycle_walk_steps", nothing)
-    s isa Number && (global cumulative_cycle_walk_steps += s)
+    s = get(h, length_key, nothing)
+    s isa Number && (global cumulative_length += s)
 end
 
 merge!(ad_param, Dict{String, Any}(
@@ -372,7 +380,6 @@ merge!(ad_param, Dict{String, Any}(
     "resume_map"                  => checkpoint === nothing ? last_map_name : nothing,
     "resumed_from_checkpoint"     => checkpoint === nothing ? nothing :
                                      basename(checkpoint.path),
-    "burn_in_cycle_walk_steps"    => burn_in_cycle_walk_steps,
     "burn_in_steps"               => burn_in_steps,
     "burn_in_step_range"          => burn_in_steps > 0 ?
                                      [resume_step+1, resume_step+burn_in_steps] : [],
@@ -380,19 +387,15 @@ merge!(ad_param, Dict{String, Any}(
     "rng_seed"                    => rng_seed,
     "write_mode"                  => String(mode),
     "forest_resampled_at_resume"  => checkpoint === nothing,
-    "cumulative_cycle_walk_steps" => cumulative_cycle_walk_steps,
+    "cumulative_"*length_key      => cumulative_length,
     "chain.history"               => chain_history,
 ))
+is_bud || (ad_param["burn_in_cycle_walk_steps"] = burn_in_length)
 
 # ---------------------------------------------------------------------------------
 # Rebuild the chain and restart it from the checkpoint or the parent's last plan.
 # ---------------------------------------------------------------------------------
-base_graph = BaseGraph(pctGraphPath, pop_col, inc_node_data=node_data,
-                       area_col=area_col, node_border_col=node_border_col,
-                       edge_perimeter_col=edge_perimeter_col)
-haskey(params["plans"], "derive") &&
-    derive_node_columns!(base_graph, params["plans"]["derive"])
-graph = Graph(base_graph, geo_units)
+base_graph, graph = build_run_graph(params, p)
 
 constraints = initialize_constraints()
 add_constraint!(constraints, PopulationConstraint(graph, num_dists, pop_dev))
@@ -424,19 +427,18 @@ satisfies_constraints(partition, constraints; check_population=true) ||
     error("the starting plan does not satisfy the config's constraints; it and the " *
           "config do not describe the same run")
 
-cycle_walk = build_two_tree_cycle_walk(constraints)
-internal_walk = build_one_tree_cycle_walk(constraints)
-proposal = [(two_cycle_walk_frac, cycle_walk),
-            (1.0-two_cycle_walk_frac, internal_walk)]
+proposal, main_walk = build_run_proposal(p, constraints)
 
-# This script runs the cycle walk; do not silently carry on a chain of another walk.
+# Do not silently carry on, with this walk, a chain that another walk produced.
 if checkpoint !== nothing && checkpoint.data["proposal"] !== nothing && !args[:force]
     walk_names(d) = d isa AbstractString ? [String(d)] :
                     sort!([String(x["proposal"]) for x in d])
     saved_walk = walk_names(checkpoint.data["proposal"])
-    saved_walk == walk_names(describe_proposal(proposal)) ||
+    this_walk = walk_names(describe_proposal(proposal))
+    saved_walk == this_walk ||
         error("$(checkpoint.path) was saved by a run of $(join(saved_walk, " + ")), " *
-              "but this script runs the cycle walk; pass --force to switch walks")
+              "but this config runs $(join(this_walk, " + ")); pass --force to " *
+              "switch walks")
 end
 
 measure = build_measure(measure_specs, measure_params;
@@ -455,10 +457,8 @@ println("  mode               $mode -> $output_file_path")
 println("  resuming from      " * (checkpoint === nothing ?
         "$last_map_name ($n_parent_maps maps in the parent)" :
         "step $resume_step of $(basename(checkpoint.path))"))
-println("  burn in            $burn_in_cycle_walk_steps cycle-walk steps " *
-        "($burn_in_steps steps, unwritten)")
-println("  adding             $add_cycle_walk_steps cycle-walk steps " *
-        "($steps steps), output every $outfreq")
+println("  burn in            $burn_in_length $unit ($burn_in_steps steps, unwritten)")
+println("  adding             $run_length $unit ($steps steps), output every $outfreq")
 println("  steps              $first_step - $final_step")
 println("  rng seed           " *
         (rng_seed === nothing ? "restored from the checkpoint" : "$rng_seed"))
@@ -514,13 +514,7 @@ if mode == :rewrite
     close(copy_io)
 end
 
-run_diagnostics = RunDiagnostics()
-if params["run"]["run_diagnostics"] == true
-    push_diagnostic!(run_diagnostics, cycle_walk, AcceptanceRatios(),
-                     desc = "cycle_walk")
-    push_diagnostic!(run_diagnostics, cycle_walk, CycleLengthDiagnostic())
-    push_diagnostic!(run_diagnostics, cycle_walk, DeltaNodesDiagnostic())
-end
+run_diagnostics = build_run_diagnostics(p, main_walk)
 
 run_metropolis_hastings!(partition, proposal, measure, (first_step, final_step), rng,
                          writer=writer, output_freq=outfreq,
@@ -538,11 +532,12 @@ if mode == :append
     sidecar = lineage_sidecar
     lineage = Dict{String, Any}(k => ad_param[k] for k in
         ("segment", "original_atlas", "extends_atlas", "resume_step", "resume_map",
-         "burn_in_cycle_walk_steps", "burn_in_steps", "burn_in_step_range",
+         "burn_in_steps", "burn_in_step_range",
          "step_range", "rng_seed", "write_mode", "forest_resampled_at_resume",
          "resumed_from_checkpoint",
-         "cumulative_cycle_walk_steps", "chain.history"))
-    lineage["appended_cycle_walk_steps"] = add_cycle_walk_steps
+         "cumulative_"*length_key, "chain.history"))
+    is_bud || (lineage["burn_in_cycle_walk_steps"] = burn_in_length)
+    lineage["appended_"*length_key] = run_length
     open(sidecar, "w") do io
         JSON.print(io, lineage, 2)
     end
@@ -563,8 +558,8 @@ if checkpoint_out !== nothing
                         "atlas_format_version" => parent_version,
                         "segment"              => segment,
                         "rng_seed"             => rng_seed,
-                        "cycle_walk_steps"     => add_cycle_walk_steps,
-                        "cumulative_cycle_walk_steps" => cumulative_cycle_walk_steps,
+                        length_key             => run_length,
+                        "cumulative_"*length_key => cumulative_length,
                         "chain.history"        => chain_history))
     println("Checkpoint written to $checkpoint_out")
 end

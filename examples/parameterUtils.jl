@@ -34,10 +34,15 @@ function derive_params(
     cli_overrides::AbstractDict=Dict{String, Any}()
 )
     #load parameters from the (already overridden) TOML dictionary
-    @unpack cycle_walk_steps, two_cycle_walk_frac = params["mcmc"]
     @unpack outputDirectory, atlasNameBase = params["run"]
     @unpack thread_id = params["run"]
-    @unpack cycle_walk_out_freq = params["run"]
+    walk_settings = walk_parameters(params)
+    @unpack walk, two_cycle_walk_frac, wilson_prob, updown_steps, length_key,
+            run_length, steps, outfreq = walk_settings
+    # `nothing` for the BUD walk, whose lengths are raw step counts
+    cycle_walk_steps    = walk == "cycle_walk" ? run_length : nothing
+    cycle_walk_out_freq = get(params["run"], "cycle_walk_out_freq", nothing)
+    edge_weights = edge_weight_settings(params["plans"])
     @unpack map_directory, map_file = params["plans"]
     @unpack num_dists, pop_dev = params["plans"]
     @unpack node_data, pop_col, geo_units = params["plans"]
@@ -81,15 +86,22 @@ function derive_params(
                                checkpoint_tag !== nothing)
 
     node_data = Set(node_data) # change from vector to Set
-    @assert 0 ≤ two_cycle_walk_frac ≤ 1
-
     rng_seed = rng_seed_base + 15123*thread_id
-    #set number of total steps needed to have correct expected number of cycle_walk_steps
-    steps = Int(ceil(cycle_walk_steps/two_cycle_walk_frac))
-    outfreq = Int(floor(cycle_walk_out_freq/two_cycle_walk_frac))
 
     atlasName = atlasNameBase*"_thread"*string(thread_id)
-    atlasName *= "_cyclewalkVS_2treeCycleWalk_"*string(two_cycle_walk_frac)
+    if walk == "bud"
+        atlasName *= "_budwalk"
+        wilson_prob > 0 && (atlasName *= "_wilson"*string(wilson_prob))
+        updown_steps > 0 && (atlasName *= "_updown"*string(updown_steps))
+    else
+        atlasName *= "_cyclewalkVS_2treeCycleWalk_"*string(two_cycle_walk_frac)
+    end
+    if edge_weights !== nothing
+        atlasName *= "_edge"*edge_weights.column*string(edge_weights.cross_scale)
+        gamma == 1 && @warn "[plans.edge_weights] has no effect on which plans are " *
+            "sampled by the spanning-forest part of the measure at gamma = 1: the " *
+            "weighted tree counts cancel the weights. Use gamma < 1."
+    end
     if gamma > 0; atlasName *="_gamma"*string(gamma) end
     if iso_weight > 0; atlasName *="_iso"*string(iso_weight) end
     # …and every other parameter the measure reads, so a sweep over a parameter that
@@ -112,12 +124,20 @@ function derive_params(
         "map_file"          => pctGraphPath,
         "pop_col"           => pop_col,
         "geo_units"         => geo_units,
-        "cycle_walk_steps"  => cycle_walk_steps,
-        "cycle_walk_out_freq" => cycle_walk_out_freq,
         "rng_seed_base"     => rng_seed_base,
         "blas_threads"      => blas_threads,
         "run_diagnostics"   => run_diagnostics_flag,
     )
+    if walk == "bud"
+        merge!(ad_param, Dict{String, Any}(
+            "walk" => walk, "steps" => run_length, "out_freq" => outfreq,
+            "wilson_prob" => wilson_prob, "updown_steps" => updown_steps))
+    else
+        ad_param["cycle_walk_steps"] = cycle_walk_steps
+        ad_param["cycle_walk_out_freq"] = cycle_walk_out_freq
+    end
+    edge_weights === nothing || (ad_param["edge_weights"] = Dict{String, Any}(
+        "column" => edge_weights.column, "cross_scale" => edge_weights.cross_scale))
     # The header embeds the config *file*, which says nothing about what the command
     # line changed — so a run overridden on the command line would otherwise carry a
     # config that does not describe it.
@@ -132,7 +152,143 @@ function derive_params(
             description, atlas_format_version, rng_seed_base, blas_threads, run_diagnostics_flag,
             rng_seed, steps, outfreq, atlasName, output_file_path, pctGraphPath,
             checkpoint_tag, save_checkpoint_flag, checkpoint_file,
+            walk, wilson_prob, updown_steps, length_key, run_length, edge_weights,
             ad_param)
+end
+
+"""
+    walk_parameters(params) -> NamedTuple
+
+Read which walk a config runs (`[mcmc] proposal`, `"cycle_walk"` by default or
+`"bud"`) and how long it runs.
+
+The cycle walk counts length and output frequency in two-tree steps
+(`mcmc.cycle_walk_steps`, `run.cycle_walk_out_freq`), converted to chain steps with
+`mcmc.two_cycle_walk_frac`. The BUD walk is a single proposal and counts chain steps
+(`mcmc.steps`, `run.out_freq`); it also reads `mcmc.wilson_prob` and
+`mcmc.updown_steps` (see [`build_bud_walk`](@ref)).
+
+`length_key` names the unit of `run_length`; `steps` and `outfreq` are chain steps.
+"""
+function walk_parameters(params::AbstractDict)
+    mcmc, run = params["mcmc"], params["run"]
+    walk = get(mcmc, "proposal", "cycle_walk")
+    if walk == "cycle_walk"
+        @unpack cycle_walk_steps, two_cycle_walk_frac = mcmc
+        @unpack cycle_walk_out_freq = run
+        @assert 0 ≤ two_cycle_walk_frac ≤ 1
+        #set number of total steps needed to have correct expected number of cycle_walk_steps
+        return (; walk, two_cycle_walk_frac, wilson_prob=0.0, updown_steps=0,
+                length_key="cycle_walk_steps", run_length=cycle_walk_steps,
+                steps=Int(ceil(cycle_walk_steps/two_cycle_walk_frac)),
+                outfreq=Int(floor(cycle_walk_out_freq/two_cycle_walk_frac)))
+    elseif walk == "bud"
+        for (table, key) in (("mcmc", "cycle_walk_steps"),
+                             ("mcmc", "two_cycle_walk_frac"),
+                             ("run", "cycle_walk_out_freq"))
+            haskey(params[table], key) && error(
+                "$table.$key belongs to the cycle walk; the BUD walk takes " *
+                "mcmc.steps and run.out_freq")
+        end
+        haskey(mcmc, "steps") && haskey(run, "out_freq") ||
+            error("the BUD walk needs mcmc.steps and run.out_freq")
+        wilson_prob = Float64(get(mcmc, "wilson_prob", 0.0))
+        updown_steps = Int(get(mcmc, "updown_steps", 0))
+        0 ≤ wilson_prob ≤ 1 || error("mcmc.wilson_prob must be between 0 and 1")
+        updown_steps ≥ 0 || error("mcmc.updown_steps cannot be negative")
+        outfreq = Int(run["out_freq"])
+        outfreq ≥ 1 || error("run.out_freq must be at least 1")
+        return (; walk, two_cycle_walk_frac=nothing, wilson_prob, updown_steps,
+                length_key="steps", run_length=mcmc["steps"],
+                steps=Int(ceil(mcmc["steps"])), outfreq)
+    end
+    error("mcmc.proposal must be \"cycle_walk\" or \"bud\", got \"$walk\"")
+end
+
+"""
+    edge_weight_settings(plans) -> Union{Nothing, NamedTuple}
+
+Read the optional `[plans.edge_weights]` table: `column`, a node column, and
+`cross_scale`, the factor by which the weight of every edge joining two different values
+of that column is divided.
+"""
+function edge_weight_settings(plans::AbstractDict)
+    haskey(plans, "edge_weights") || return nothing
+    table = plans["edge_weights"]
+    Set(keys(table)) == Set(["column", "cross_scale"]) ||
+        error("[plans.edge_weights] takes exactly the keys column and cross_scale")
+    cross_scale = Float64(table["cross_scale"])
+    cross_scale > 0 || error("plans.edge_weights.cross_scale must be positive")
+    return (; column=String(table["column"]), cross_scale)
+end
+
+"""
+    build_run_graph(params, p) -> (base_graph, graph)
+
+Build the graph a run samples on from the config `params` and its
+[`derive_params`](@ref) result `p`: read the map, add any `[plans.derive]` columns,
+apply any `[plans.edge_weights]`, and group by `geo_units`. The runner and the extension
+script share this, so that a restart is on the same graph.
+"""
+function build_run_graph(params::AbstractDict, p)
+    base_graph = BaseGraph(p.pctGraphPath, p.pop_col, inc_node_data=p.node_data,
+                           area_col=p.area_col, node_border_col=p.node_border_col,
+                           edge_perimeter_col=p.edge_perimeter_col)
+    # [plans.derive]: named columns computed from existing ones (e.g. a unique node
+    # name joined from columns that aren't unique alone), see
+    # docs/run_cyclewalk_toml.md. Must come first, since anything below may name one.
+    haskey(params["plans"], "derive") &&
+        derive_node_columns!(base_graph, params["plans"]["derive"])
+    if p.edge_weights !== nothing
+        column, cross_scale = p.edge_weights.column, p.edge_weights.cross_scale
+        all(haskey(a, column) for a in values(base_graph.node_attributes)) ||
+            error("plans.edge_weights.column \"$column\" is not a node column; " *
+                  "list it in node_data")
+        modify_edge_weights!(base_graph, (g, i, j) -> begin
+            weight = g.simple_graph.weights[i, j]
+            same = g.node_attributes[i][column] == g.node_attributes[j][column]
+            same ? weight : weight / cross_scale
+        end)
+    end
+    return base_graph, CycleWalk.Graph(base_graph, p.geo_units)
+end
+
+"""
+    build_run_proposal(p, constraints) -> (proposal, main_walk)
+
+The proposal a [`derive_params`](@ref) result `p` asks for, and the closure within it
+that diagnostics attach to.
+"""
+function build_run_proposal(p, constraints)
+    if p.walk == "bud"
+        bud = build_bud_walk(constraints; wilson_prob=p.wilson_prob,
+                             updown_steps=p.updown_steps)
+        return bud, bud
+    end
+    cycle_walk = build_two_tree_cycle_walk(constraints)
+    internal_walk = build_one_tree_cycle_walk(constraints)
+    proposal = [(p.two_cycle_walk_frac, cycle_walk),
+                (1.0-p.two_cycle_walk_frac, internal_walk)]
+    return proposal, cycle_walk
+end
+
+"""
+    build_run_diagnostics(p, main_walk) -> RunDiagnostics
+
+The diagnostics `run.run_diagnostics` turns on, for the two-tree cycle walk. The BUD
+walk records none, as in `run_bud_ct_county.jl`: asking for them only warns.
+"""
+function build_run_diagnostics(p, main_walk)
+    diagnostics = RunDiagnostics()
+    p.run_diagnostics_flag == true || return diagnostics
+    if p.walk == "bud"
+        @warn "run.run_diagnostics is ignored: the BUD walk records no diagnostics"
+        return diagnostics
+    end
+    push_diagnostic!(diagnostics, main_walk, AcceptanceRatios(), desc = "cycle_walk")
+    push_diagnostic!(diagnostics, main_walk, CycleLengthDiagnostic())
+    push_diagnostic!(diagnostics, main_walk, DeltaNodesDiagnostic())
+    return diagnostics
 end
 
 """
@@ -297,7 +453,8 @@ scripts have always done on startup.
 function print_params(p)
     @show p.thread_id
     @show p.steps, p.outfreq
-    @show p.two_cycle_walk_frac, p.cycle_walk_steps
+    p.walk == "bud" ? (@show p.walk, p.wilson_prob, p.updown_steps) :
+                      (@show p.two_cycle_walk_frac, p.cycle_walk_steps)
     @show p.num_dists, p.pop_dev
     @show p.atlasName
     @show p.node_data

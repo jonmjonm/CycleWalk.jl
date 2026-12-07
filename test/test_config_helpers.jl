@@ -158,3 +158,46 @@ include(joinpath(dirname(@__DIR__), "examples", "parameterUtils.jl"))
         end
     end
 end
+
+@testset "walk, edge weight and graph settings of the TOML runners" begin
+    cycle = Dict{String, Any}(
+        "mcmc" => Dict{String, Any}("cycle_walk_steps" => 100,
+                                    "two_cycle_walk_frac" => 0.5),
+        "run"  => Dict{String, Any}("cycle_walk_out_freq" => 10))
+    w = walk_parameters(cycle)
+    @test (w.walk, w.steps, w.outfreq, w.length_key) ==
+          ("cycle_walk", 200, 20, "cycle_walk_steps")
+
+    bud = Dict{String, Any}(
+        "mcmc" => Dict{String, Any}("proposal" => "bud", "steps" => 1e3),
+        "run"  => Dict{String, Any}("out_freq" => 50))
+    w = walk_parameters(bud)
+    @test (w.walk, w.steps, w.outfreq, w.length_key) == ("bud", 1000, 50, "steps")
+    @test (w.wilson_prob, w.updown_steps) == (0.0, 0)
+    bud["mcmc"]["cycle_walk_steps"] = 5
+    @test_throws ErrorException walk_parameters(bud)
+    delete!(bud["mcmc"], "cycle_walk_steps")
+    bud["mcmc"]["proposal"] = "bad"
+    @test_throws ErrorException walk_parameters(bud)
+
+    @test edge_weight_settings(Dict{String, Any}()) === nothing
+    table(t) = Dict{String, Any}("edge_weights" => Dict{String, Any}(t...))
+    @test edge_weight_settings(table(["column" => "county", "cross_scale" => 4])) ==
+          (column="county", cross_scale=4.0)
+    @test_throws ErrorException edge_weight_settings(table(["column" => "county"]))
+    @test_throws ErrorException edge_weight_settings(
+        table(["column" => "county", "cross_scale" => 0]))
+
+    # only edges that cross the column's boundaries are scaled
+    p = (pctGraphPath=small_square_json, pop_col="pop",
+         node_data=small_square_node_data, area_col="area",
+         node_border_col="border_length", edge_perimeter_col="length",
+         geo_units=["pct"], edge_weights=(column="county", cross_scale=4.0))
+    base_graph, graph = build_run_graph(Dict{String, Any}("plans" => Dict()), p)
+    sampled = graph.graphs_by_level[end]
+    county(i) = sampled.node_attributes[i]["county"]
+    w = sampled.simple_graph.weights
+    pairs = [(i, j) for i in 1:16 for j in 1:16 if w[i, j] != 0]
+    @test all(w[i, j] == (county(i) == county(j) ? 1.0 : 0.25) for (i, j) in pairs)
+    @test any(county(i) != county(j) for (i, j) in pairs)
+end

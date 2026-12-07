@@ -28,7 +28,7 @@ julia --project=. run_cyclewalk_toml.jl toml/param_grid4x4.toml
 
 | Directory | Contents |
 | --- | --- |
-| [`toml/`](toml) | Ready-to-run configurations: 4×4, 8×8 and 10×10 grids, a 10×10 hex lattice, Connecticut precincts, North Carolina precincts (`param_nc.toml`, demonstrates `[plans.derive]`), and the AIS/SMC/PT configs. |
+| [`toml/`](toml) | Ready-to-run configurations: 4×4, 8×8 and 10×10 grids, a 10×10 hex lattice, Connecticut precincts (and `param_ct_bud.toml`, the BUD walk with county edge weights), North Carolina precincts (`param_nc.toml`, demonstrates `[plans.derive]`), and the AIS/SMC/PT configs. |
 | `data/` | The graphs those configs read (`ct/`, `grid/`, `hex/`, `nc/`, `oh/`). |
 | `output/` | Where runs write their Atlas files, under the config's `outputDirectory`. |
 | [`validation/`](validation) | Cross-checks of the annealed samplers against a standard cycle walk; has its own README. |

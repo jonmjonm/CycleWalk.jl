@@ -12,6 +12,7 @@ reads.
 
 - [Quick start](#quick-start)
 - [A minimal configuration, line by line](#a-minimal-configuration-line-by-line)
+- [Running the BUD walk](#running-the-bud-walk)
 - [What the script does with it](#what-the-script-does-with-it)
 - [Configuration reference](#configuration-reference)
   - [`[plans]` — the map and the districts](#plans--the-map-and-the-districts)
@@ -97,6 +98,27 @@ run_diagnostics = true              # collect acceptance ratios, cycle lengths, 
 ```
 
 Four tables, all required: `[plans]`, `[mcmc]`, `[measure]`, `[run]`.
+
+## Running the BUD walk
+
+The runner uses the cycle walk unless `[mcmc]` says otherwise. To sample with the BUD
+walk:
+
+```toml
+[mcmc]
+proposal = "bud"
+steps = 1e5            # chain steps
+
+[run]
+out_freq = 1000        # chain steps
+```
+
+The BUD walk is a single proposal covering both within-district and between-district
+moves, so there is no `two_cycle_walk_frac`, and lengths are plain chain steps.
+`cycle_walk_steps`, `two_cycle_walk_frac` and `cycle_walk_out_freq` are refused rather
+than ignored. `run_diagnostics` has no effect. Everything else in this document applies
+unchanged, including checkpoints. See
+[`examples/toml/param_ct_bud.toml`](../examples/toml/param_ct_bud.toml).
 
 ## What the script does with it
 
@@ -195,12 +217,38 @@ Rules:
 
 See `examples/toml/param_nc.toml` for a complete, runnable example.
 
+### `[plans.edge_weights]` — favoring boundaries
+
+Optional. Divides the weight of every edge that joins two different values of a node
+column, so that spanning trees, and hence districts, cross those boundaries less often.
+It works with either walk.
+
+```toml
+[plans.edge_weights]
+column = "COUNTY"      # a column in node_data (or derived)
+cross_scale = 10.0     # cross-county edge weights are divided by this
+```
+
+These are edge weights, not a penalty on splitting counties. **They change which plans
+are sampled only when `gamma < 1`.** At `gamma = 1` the measure divides each plan's
+weighted tree count back out and they cancel; the runner warns. (Energies that read edge
+weights themselves, such as `get_log_district_trees`, still see them.)
+
 ### `[mcmc]` — how long, and which moves
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `proposal` | string | `"cycle_walk"` | `"cycle_walk"` or `"bud"`. The two keys below belong to the cycle walk. |
 | `cycle_walk_steps` | number | **required** | Two-tree cycle-walk steps to perform. Scientific notation (`1e6`) is fine — it is a float, and the total step count is rounded up. |
 | `two_cycle_walk_frac` | float in `[0,1]` | **required** | Fraction of proposals drawn as two-tree cycle walks; the remainder are one-tree internal forest walks. Outside `[0,1]` is an assertion error. |
+
+For `proposal = "bud"` the keys are instead:
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `steps` | number | **required** | Chain steps to perform. |
+| `wilson_prob` | float in `[0,1]` | `0.0` | Chance of redrawing the walk's marked tree before a step. |
+| `updown_steps` | integer | `0` | Otherwise, heat-bath updates of the marked tree before a step. |
 
 ### `[measure]` — the target distribution
 
@@ -265,7 +313,8 @@ Rules worth knowing:
 | `atlasNameBase` | string | **required** | Stem of the output file name. |
 | `outputDirectory` | array of strings | **required** | Path components of the output directory; created if missing. |
 | `thread_id` | integer | **required** | Identifies this chain: it seeds the RNG (`rng_seed_base + 15123*thread_id`) and appears in the file name. Run the same config with different `thread_id`s for independent chains. |
-| `cycle_walk_out_freq` | integer | **required** | Record a plan every this many *two-tree* steps. |
+| `cycle_walk_out_freq` | integer | **required** | Record a plan every this many *two-tree* steps. (Cycle walk.) |
+| `out_freq` | integer | **required** for `bud` | Record a plan every this many chain steps. (BUD walk.) |
 | `run_diagnostics` | boolean | **required** | `true` attaches acceptance ratios, cycle lengths and changed-node counts to the cycle-walk proposal; they are written alongside each recorded plan. |
 | `writer_stats` | array of strings | `[]` | Observables recorded with every plan — see [Observables you can record](#observables-you-can-record). Read from `[run]`; also accepted in `[plans]` for older configs. |
 | `compress` | string | *none* | Appended to `.jsonl` as an extension. `"gz"` writes `.jsonl.gz` (gzip); omit the key for plain `.jsonl`. |
@@ -372,6 +421,10 @@ The name is assembled so that two runs with different settings cannot land on on
 - Values are formatted exactly, so a computed weight can read `_w0.30000000000000004`;
   that is the number the run used, and rounding it could let two different runs share a
   name.
+
+A BUD walk run has `_budwalk` (plus `_wilson<p>` or `_updown<n>` when set) in place of
+`_cyclewalkVS_2treeCycleWalk_<frac>`, and `[plans.edge_weights]` adds
+`_edge<column><cross_scale>`.
 
 The file lands in `joinpath(outputDirectory..., <name>)`.
 
@@ -512,7 +565,8 @@ julia --project=. run_cyclewalk_extend.jl output/grid/<atlas>.jsonl.gz \
 
 Adds samples to an existing Atlas, restarting from the last plan it recorded and reading
 the configuration back out of its header — so the extension derives its settings exactly
-as the original run did. `--burn_in` discards steps before recording resumes. An Atlas
+as the original run did. For a BUD walk run, give the length as `--add_steps` (chain
+steps, as is `--burn_in`). `--burn_in` discards steps before recording resumes. An Atlas
 records a districting rather than a spanning forest, so on restart a random forest is
 drawn consistent with the last recorded partition — the districting itself carries over
 unchanged from the atlas; only the forest coordinate is refreshed. The extension is
@@ -581,6 +635,8 @@ when restarting from an Atlas without a checkpoint.
 | `--set … the config has no [t] table` | Mistyped table name. |
 | `--gamma and --set measure.gamma both set the same value` | One or the other. |
 | `AssertionError: 0 ≤ two_cycle_walk_frac ≤ 1` | Exactly that. |
+| `… belongs to the cycle walk; the BUD walk takes mcmc.steps and run.out_freq` | A cycle-walk length key, or `-s`, in a BUD walk run. |
+| `--add_cycle_walk_steps does not apply to this run's walk` | Extending a BUD walk run takes `--add_steps`. |
 | `derived column name "x" is not a string` / `derived column "x"'s expression … is not a string` | A `[plans.derive]` entry's name or expression isn't a TOML string. |
 | `derived column "x" collides with a column already on the graph …` | The name is already a raw column, or an earlier `[plans.derive]` entry in the same run. Pick a different name. |
 | `the expression "…" refers to "z", which is not a known column` | A `[plans.derive]` expression names a column that isn't one of the graph's raw columns — remember derived expressions can't reference each other, only raw columns. |
