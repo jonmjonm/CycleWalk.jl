@@ -2,8 +2,9 @@
 # End-of-run checkpoints
 #
 # A checkpoint is a small JSON file holding the state a Metropolis–Hastings chain
-# needs to carry on: the spanning forest, the district labels and roots, the RNG
-# state and the step count, plus (optionally) the run's config. Everything else a
+# needs to carry on: the spanning forest, the district labels and roots, the BUD
+# walk's marked tree when it has one, the RNG state and the step count, plus
+# (optionally) the proposal's name and the run's config. Everything else a
 # `LinkCutPartition` holds is recomputed on load. The measure, constraints and
 # proposals are not serialized; they are rebuilt from the config.
 #
@@ -63,12 +64,15 @@ function _node_names(graph::BaseGraph, node_col::String)
 end
 
 """
-    save_checkpoint(path, partition, rng; step, graph_file=nothing, config=nothing,
-                    metadata=Dict())
+    save_checkpoint(path, partition, rng; step, proposal=nothing, graph_file=nothing,
+                    config=nothing, metadata=Dict())
 
 Write the state of a chain to `path`: the spanning forest, district labels and roots of
 `partition`, the state of `rng`, and `step`, the last step the chain ran (which need not
-be one that was written to an Atlas). `graph_file`, when given, is hashed so a restart
+be one that was written to an Atlas). The BUD walk's marked tree is saved too when the
+partition holds one that is in step with it. `proposal`, when given, is recorded by name
+(see [`describe_proposal`](@ref)) so that a restart can tell which walk it came from.
+`graph_file`, when given, is hashed so a restart
 on a different graph is refused. `config` (the run's TOML text) and `metadata` (any
 JSON-serializable entries) are stored as they are. The file is written beside `path`
 and moved into place, so an interrupted save leaves no partial checkpoint.
@@ -81,6 +85,7 @@ function save_checkpoint(
     partition::LinkCutPartition,
     rng::AbstractRNG;
     step::Integer,
+    proposal::Union{Function, Vector, Nothing}=nothing,
     graph_file::Union{AbstractString, Nothing}=nothing,
     config::Union{AbstractString, Nothing}=nothing,
     metadata::AbstractDict=Dict{String, Any}()
@@ -96,6 +101,11 @@ function save_checkpoint(
         end
     end
 
+    # An out-of-step tree would be redrawn before its next use anyway, so leave it out.
+    marked = get(partition.energy_data, QuotientTreeData, nothing)
+    marked_tree = (marked === nothing || marked.identifier != partition.identifier) ?
+        nothing : [[names[u], names[v]] for (u, v) in marked.edges]
+
     data = OrderedDict{String, Any}(
         "format"          => CHECKPOINT_FORMAT,
         "format_version"  => CHECKPOINT_FORMAT_VERSION,
@@ -103,6 +113,7 @@ function save_checkpoint(
         "package.version" => "CycleWalk v" * string(pkgversion(CycleWalk)),
         "julia_version"   => string(VERSION),
         "step"            => step,
+        "proposal"        => proposal === nothing ? nothing : describe_proposal(proposal),
         # a string: the state is 128 bits, more than JSON numbers reliably carry
         "rng"             => Dict("type" => CHECKPOINT_RNG,
                                   "state" => string(rng.state)),
@@ -113,6 +124,7 @@ function save_checkpoint(
         "districts"       => partition.node_to_dist,
         "district_roots"  => names[partition.district_roots],
         "forest"          => forest,
+        "marked_tree"     => marked_tree,
         "metadata"        => metadata,
         "config"          => config,
     )
@@ -167,11 +179,36 @@ function restore_rng(checkpoint::Checkpoint)
     return rng
 end
 
+# Put the BUD walk's marked tree back: one cross-district edge per link of a spanning
+# tree of the districts.
+function _restore_marked_tree!(partition, saved, index, mismatch)
+    num_dists = partition.num_dists
+    length(saved) == num_dists - 1 ||
+        mismatch("the marked tree needs $(num_dists - 1) edges")
+    marked = QuotientTreeData(partition)
+    joined = IntDisjointSet(num_dists)
+    for (s, (u, v)) in enumerate(saved)
+        i, j = index[u], index[v]
+        has_edge(partition.graph.simple_graph, i, j) || mismatch("no edge $u - $v")
+        a, b = partition.node_to_dist[i], partition.node_to_dist[j]
+        in_same_set(joined, a, b) &&
+            mismatch("the marked edges are not a spanning tree of the districts")
+        union!(joined, a, b)
+        key = ordered_edge_key(i, j)
+        attach_slot!(marked, s, key,
+                     Float64(get_weight(partition.graph.simple_graph, key...)),
+                     partition.node_to_dist)
+    end
+    marked.identifier = partition.identifier
+    partition.energy_data[QuotientTreeData] = marked
+    return partition
+end
+
 """
     restore_partition(checkpoint, graph; graph_file=nothing) -> LinkCutPartition
 
 Rebuild the checkpointed `LinkCutPartition` on `graph`: the same spanning forest, with
-the same district labels and roots. Pass `graph_file`, the file `graph` was read from,
+the same district labels and roots, and the same BUD marked tree if one was saved. Pass `graph_file`, the file `graph` was read from,
 to check it against the hash the checkpoint recorded. Throws an `ArgumentError` when the
 checkpoint does not fit the graph. The caller checks its constraints.
 """
@@ -233,5 +270,7 @@ function restore_partition(
         mismatch("the forest and the district labels disagree")
     partition.node_to_dist_update .= partition.node_to_dist
     find_cross_district_edges!(partition)
+    data["marked_tree"] === nothing ||
+        _restore_marked_tree!(partition, data["marked_tree"], index, mismatch)
     return partition
 end

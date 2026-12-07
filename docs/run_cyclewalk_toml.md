@@ -529,7 +529,8 @@ julia --project=. run_cyclewalk_extend.jl output/ct/<atlas>.jsonl.gz \
 ```
 
 An Atlas alone does not hold the whole state of a chain. A checkpoint does: the spanning
-forest, district labels and roots, the RNG state, the last step run (which may be later
+forest, district labels and roots, the BUD walk's marked tree if any, which walk was run (the extend script refuses another
+unless given `--force`), the RNG state, the last step run (which may be later
 than the last recorded map), and the config as run, command-line overrides included. It
 also keeps a hash of the graph file, so a restart on a changed map is refused. The map
 file itself is not stored, and is still needed.

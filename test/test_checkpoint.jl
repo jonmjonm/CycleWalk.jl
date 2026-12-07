@@ -23,7 +23,8 @@
         partition = LinkCutPartition(graph, constraints, 4; rng=rng)
         run_metropolis_hastings!(partition, walk, make_measure(), 2_000, rng)
         path = checkpoint_path(joinpath(dir, "a.jsonl.gz"); tag=tag)
-        save_checkpoint(path, partition, rng; step=2_000, graph_file=graph_file,
+        save_checkpoint(path, partition, rng; step=2_000, proposal=walk,
+                        graph_file=graph_file,
                         config="x = 1\n", metadata=Dict("segment" => 1))
         return path, partition, rng
     end
@@ -71,6 +72,26 @@
                 return p.node_to_dist, rng.state
             end
             @test resume() == resume()
+        end
+    end
+
+    @testset "the BUD marked tree and the walk's name are saved" begin
+        mktempdir() do dir
+            path, partition, _ = run_and_save(dir; walk=build_bud_walk(constraints))
+            cp = load_checkpoint(path)
+            @test cp.data["proposal"] == "bud_walk"
+            tree(p) = p.energy_data[CycleWalk.QuotientTreeData]
+            restored = restore_partition(cp, graph)
+            @test tree(restored).edges == tree(partition).edges
+            @test tree(restored).ends == tree(partition).ends
+            @test tree(restored).identifier == restored.identifier
+
+            path, _, _ = run_and_save(dir)
+            cp = load_checkpoint(path)
+            @test [x["proposal"] for x in cp.data["proposal"]] ==
+                  ["two_tree_cycle_walk", "one_tree_cycle_walk"]
+            @test !haskey(restore_partition(cp, graph).energy_data,
+                          CycleWalk.QuotientTreeData)
         end
     end
 

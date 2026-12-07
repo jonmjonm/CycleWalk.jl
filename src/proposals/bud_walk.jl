@@ -982,5 +982,5 @@ function build_bud_walk(
       diagnostics::Union{Nothing, ProposalDiagnostics}=nothing) =
         bud_walk!(p, constraints, r; diagnostics=diagnostics,
                   wilson_prob=wilson_prob, updown_steps=updown_steps)
-    return f
+    return name_proposal!(f, "bud_walk")
 end

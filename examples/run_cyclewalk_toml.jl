@@ -83,7 +83,7 @@ println("CycleWalk completed. Output written to $output_file_path")
 # [run] save_checkpoint / checkpoint_tag: save the final state, to restart from with
 # `run_cyclewalk_extend.jl <atlas> --from_checkpoint`.
 if checkpoint_file !== nothing
-    save_checkpoint(checkpoint_file, partition, rng; step=steps,
+    save_checkpoint(checkpoint_file, partition, rng; step=steps, proposal=proposal,
                     graph_file=pctGraphPath,
                     # the config as run, command-line overrides included
                     config=sprint(TOML.print, params),

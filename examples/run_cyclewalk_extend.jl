@@ -429,6 +429,16 @@ internal_walk = build_one_tree_cycle_walk(constraints)
 proposal = [(two_cycle_walk_frac, cycle_walk),
             (1.0-two_cycle_walk_frac, internal_walk)]
 
+# This script runs the cycle walk; do not silently carry on a chain of another walk.
+if checkpoint !== nothing && checkpoint.data["proposal"] !== nothing && !args[:force]
+    walk_names(d) = d isa AbstractString ? [String(d)] :
+                    sort!([String(x["proposal"]) for x in d])
+    saved_walk = walk_names(checkpoint.data["proposal"])
+    saved_walk == walk_names(describe_proposal(proposal)) ||
+        error("$(checkpoint.path) was saved by a run of $(join(saved_walk, " + ")), " *
+              "but this script runs the cycle walk; pass --force to switch walks")
+end
+
 measure = build_measure(measure_specs, measure_params;
                         context=(graph=graph, base_graph=base_graph,
                                  num_dists=num_dists, pop_col=pop_col))
@@ -543,7 +553,7 @@ end
 println("CycleWalk extension completed. Output written to $output_file_path")
 
 if checkpoint_out !== nothing
-    save_checkpoint(checkpoint_out, partition, rng; step=final_step,
+    save_checkpoint(checkpoint_out, partition, rng; step=final_step, proposal=proposal,
                     graph_file=pctGraphPath,
                     config=sprint(TOML.print, params),
                     metadata=Dict{String, Any}(
