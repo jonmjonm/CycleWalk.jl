@@ -177,8 +177,27 @@ end
     bud["mcmc"]["cycle_walk_steps"] = 5
     @test_throws ErrorException walk_parameters(bud)
     delete!(bud["mcmc"], "cycle_walk_steps")
+    bud["mcmc"]["bud_share"] = 0.2
+    @test_throws ErrorException walk_parameters(bud)
+    delete!(bud["mcmc"], "bud_share")
     bud["mcmc"]["proposal"] = "bad"
     @test_throws ErrorException walk_parameters(bud)
+
+    both = Dict{String, Any}(
+        "mcmc" => Dict{String, Any}("proposal" => "cycle_bud", "steps" => 1e3,
+                                    "two_cycle_walk_frac" => 0.1,
+                                    "bud_share" => 0.2, "bud_block" => 100),
+        "run" => Dict{String, Any}("out_freq" => 50))
+    w = walk_parameters(both)
+    @test (w.walk, w.steps, w.outfreq, w.length_key) ==
+          ("cycle_bud", 1000, 50, "steps")
+    @test (w.two_cycle_walk_frac, w.bud_share, w.bud_block) == (0.1, 0.2, 100)
+    for (key, value) in ("bud_share" => 1.0, "bud_block" => 0,
+                         "cycle_walk_steps" => 5)
+        bad = deepcopy(both)
+        bad["mcmc"][key] = value
+        @test_throws ErrorException walk_parameters(bad)
+    end
 
     @test edge_weight_settings(Dict{String, Any}()) === nothing
     table(t) = Dict{String, Any}("edge_weights" => Dict{String, Any}(t...))

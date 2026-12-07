@@ -1,8 +1,10 @@
 # Example script to run CycleWalk with parameters from a TOML file. `[mcmc] proposal`
-# picks the walk: the cycle walk (default) or the BUD walk.
+# picks the walk: the cycle walk (default), the BUD walk, or "cycle_bud", which takes
+# turns between them.
 #
 # julia run_cyclewalk_toml.jl toml/param_ct.toml
 # julia run_cyclewalk_toml.jl toml/param_ct_bud.toml
+# julia run_cyclewalk_toml.jl toml/param_ct_cycle_bud.toml
 # julia run_cyclewalk_toml.jl toml/param_grid10x10.toml
 # julia run_cyclewalk_toml.jl toml/param_hex10x10.toml
 # julia run_cyclewalk_toml.jl toml/param_grid4x4.toml --thread_id 200 --two_cycle_walk_frac .1 --cycle_walk_steps 1e4
@@ -52,16 +54,20 @@ end
 
 run_diagnostics = build_run_diagnostics(derived_params, main_walk)
 
-println("\n\nRunning $(walk == "bud" ? "the BUD walk" : "CycleWalk") with " *
-        "$steps steps, output every $outfreq steps")
+walk_title = Dict("bud" => "the BUD walk", "cycle_walk" => "CycleWalk",
+                  "cycle_bud" => "CycleWalk mixed with the BUD walk")[walk]
+println("\n\nRunning $walk_title with $steps steps, output every $outfreq steps")
+walk == "cycle_bud" &&
+    println("BUD steps: $(derived_params.bud_share) of all steps, in blocks of " *
+            "$(derived_params.bud_block)")
 walk == "bud" ||
     println("Using $two_cycle_walk_frac fraction of two_cycle_walk proposals")
 println("Using $gamma gamma and $iso_weight iso_weight")
 println("Using $num_dists districts and $pop_dev population deviation")
 
-run_metropolis_hastings!(partition, proposal, measure, steps, rng,
-                         writer=writer, output_freq=outfreq,
-                         run_diagnostics=run_diagnostics, seed=rng_seed);
+run_walk!(derived_params, partition, proposal, measure, steps, rng,
+          writer=writer, output_freq=outfreq,
+          run_diagnostics=run_diagnostics, seed=rng_seed);
                         
 close_writer(writer)
 println("CycleWalk completed. Output written to $output_file_path")

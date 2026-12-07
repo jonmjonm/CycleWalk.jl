@@ -89,8 +89,10 @@ function derive_params(
     rng_seed = rng_seed_base + 15123*thread_id
 
     atlasName = atlasNameBase*"_thread"*string(thread_id)
-    if walk == "bud"
-        atlasName *= "_budwalk"
+    if walk != "cycle_walk"
+        atlasName *= walk == "bud" ? "_budwalk" :
+            "_cyclebud"*string(walk_settings.bud_share)*"_block"*
+            string(walk_settings.bud_block)*"_2treeCycleWalk_"*string(two_cycle_walk_frac)
         wilson_prob > 0 && (atlasName *= "_wilson"*string(wilson_prob))
         updown_steps > 0 && (atlasName *= "_updown"*string(updown_steps))
     else
@@ -128,10 +130,14 @@ function derive_params(
         "blas_threads"      => blas_threads,
         "run_diagnostics"   => run_diagnostics_flag,
     )
-    if walk == "bud"
+    if walk != "cycle_walk"
         merge!(ad_param, Dict{String, Any}(
             "walk" => walk, "steps" => run_length, "out_freq" => outfreq,
             "wilson_prob" => wilson_prob, "updown_steps" => updown_steps))
+        walk == "cycle_bud" && merge!(ad_param, Dict{String, Any}(
+            "two_cycle_walk_frac" => two_cycle_walk_frac,
+            "bud_share" => walk_settings.bud_share,
+            "bud_block" => walk_settings.bud_block))
     else
         ad_param["cycle_walk_steps"] = cycle_walk_steps
         ad_param["cycle_walk_out_freq"] = cycle_walk_out_freq
@@ -153,20 +159,25 @@ function derive_params(
             rng_seed, steps, outfreq, atlasName, output_file_path, pctGraphPath,
             checkpoint_tag, save_checkpoint_flag, checkpoint_file,
             walk, wilson_prob, updown_steps, length_key, run_length, edge_weights,
+            bud_share=get(walk_settings, :bud_share, nothing),
+            bud_block=get(walk_settings, :bud_block, nothing),
             ad_param)
 end
 
 """
     walk_parameters(params) -> NamedTuple
 
-Read which walk a config runs (`[mcmc] proposal`, `"cycle_walk"` by default or
-`"bud"`) and how long it runs.
+Read which walk a config runs (`[mcmc] proposal`: `"cycle_walk"` by default, `"bud"`
+or `"cycle_bud"`) and how long it runs.
 
 The cycle walk counts length and output frequency in two-tree steps
 (`mcmc.cycle_walk_steps`, `run.cycle_walk_out_freq`), converted to chain steps with
 `mcmc.two_cycle_walk_frac`. The BUD walk is a single proposal and counts chain steps
 (`mcmc.steps`, `run.out_freq`); it also reads `mcmc.wilson_prob` and
-`mcmc.updown_steps` (see [`build_bud_walk`](@ref)).
+`mcmc.updown_steps` (see [`build_bud_walk`](@ref)). `"cycle_bud"` takes turns between
+the two: it counts chain steps like the BUD walk, and reads `mcmc.two_cycle_walk_frac`
+for its cycle walk steps, `mcmc.bud_share` (the fraction of all steps that are BUD
+steps) and `mcmc.bud_block` (how many BUD steps are run at a time).
 
 `length_key` names the unit of `run_length`; `steps` and `outfreq` are chain steps.
 """
@@ -174,6 +185,10 @@ function walk_parameters(params::AbstractDict)
     mcmc, run = params["mcmc"], params["run"]
     walk = get(mcmc, "proposal", "cycle_walk")
     if walk == "cycle_walk"
+        for key in ("bud_share", "bud_block")
+            haskey(mcmc, key) && error(
+                "mcmc.$key belongs to proposal = \"cycle_bud\"")
+        end
         @unpack cycle_walk_steps, two_cycle_walk_frac = mcmc
         @unpack cycle_walk_out_freq = run
         @assert 0 ≤ two_cycle_walk_frac ≤ 1
@@ -182,27 +197,44 @@ function walk_parameters(params::AbstractDict)
                 length_key="cycle_walk_steps", run_length=cycle_walk_steps,
                 steps=Int(ceil(cycle_walk_steps/two_cycle_walk_frac)),
                 outfreq=Int(floor(cycle_walk_out_freq/two_cycle_walk_frac)))
-    elseif walk == "bud"
-        for (table, key) in (("mcmc", "cycle_walk_steps"),
-                             ("mcmc", "two_cycle_walk_frac"),
-                             ("run", "cycle_walk_out_freq"))
+    elseif walk == "bud" || walk == "cycle_bud"
+        mixed = walk == "cycle_bud"
+        name = mixed ? "cycle_bud" : "the BUD walk"
+        refused = [("mcmc", "cycle_walk_steps"), ("run", "cycle_walk_out_freq")]
+        mixed || append!(refused, [("mcmc", "two_cycle_walk_frac"),
+                                   ("mcmc", "bud_share"), ("mcmc", "bud_block")])
+        for (table, key) in refused
             haskey(params[table], key) && error(
-                "$table.$key belongs to the cycle walk; the BUD walk takes " *
+                "$table.$key does not apply to $name, which takes " *
                 "mcmc.steps and run.out_freq")
         end
         haskey(mcmc, "steps") && haskey(run, "out_freq") ||
-            error("the BUD walk needs mcmc.steps and run.out_freq")
+            error("$name needs mcmc.steps and run.out_freq")
         wilson_prob = Float64(get(mcmc, "wilson_prob", 0.0))
         updown_steps = Int(get(mcmc, "updown_steps", 0))
         0 ≤ wilson_prob ≤ 1 || error("mcmc.wilson_prob must be between 0 and 1")
         updown_steps ≥ 0 || error("mcmc.updown_steps cannot be negative")
         outfreq = Int(run["out_freq"])
         outfreq ≥ 1 || error("run.out_freq must be at least 1")
-        return (; walk, two_cycle_walk_frac=nothing, wilson_prob, updown_steps,
-                length_key="steps", run_length=mcmc["steps"],
-                steps=Int(ceil(mcmc["steps"])), outfreq)
+        settings = (; walk, two_cycle_walk_frac=nothing, wilson_prob, updown_steps,
+                    length_key="steps", run_length=mcmc["steps"],
+                    steps=Int(ceil(mcmc["steps"])), outfreq)
+        mixed || return settings
+        all(haskey(mcmc, k) for k in
+            ("two_cycle_walk_frac", "bud_share", "bud_block")) || error(
+            "cycle_bud needs mcmc.two_cycle_walk_frac, mcmc.bud_share and " *
+            "mcmc.bud_block")
+        two_cycle_walk_frac = mcmc["two_cycle_walk_frac"]
+        bud_share = Float64(mcmc["bud_share"])
+        bud_block = Int(mcmc["bud_block"])
+        0 ≤ two_cycle_walk_frac ≤ 1 ||
+            error("mcmc.two_cycle_walk_frac must be between 0 and 1")
+        0 < bud_share < 1 || error("mcmc.bud_share must be strictly between 0 and 1")
+        bud_block ≥ 1 || error("mcmc.bud_block must be at least 1")
+        return merge(settings, (; two_cycle_walk_frac, bud_share, bud_block))
     end
-    error("mcmc.proposal must be \"cycle_walk\" or \"bud\", got \"$walk\"")
+    error("mcmc.proposal must be \"cycle_walk\", \"bud\" or \"cycle_bud\", " *
+          "got \"$walk\"")
 end
 
 """
@@ -257,26 +289,57 @@ end
     build_run_proposal(p, constraints) -> (proposal, main_walk)
 
 The proposal a [`derive_params`](@ref) result `p` asks for, and the closure within it
-that diagnostics attach to.
+that diagnostics attach to. For `"cycle_bud"` the proposal is the list of walks that
+`CycleWalk.run_mixed_walk!` takes turns between; run it with [`run_walk!`](@ref).
 """
 function build_run_proposal(p, constraints)
+    build_bud() = build_bud_walk(constraints; wilson_prob=p.wilson_prob,
+                                 updown_steps=p.updown_steps)
     if p.walk == "bud"
-        bud = build_bud_walk(constraints; wilson_prob=p.wilson_prob,
-                             updown_steps=p.updown_steps)
+        bud = build_bud()
         return bud, bud
     end
     cycle_walk = build_two_tree_cycle_walk(constraints)
     internal_walk = build_one_tree_cycle_walk(constraints)
     proposal = [(p.two_cycle_walk_frac, cycle_walk),
                 (1.0-p.two_cycle_walk_frac, internal_walk)]
-    return proposal, cycle_walk
+    p.walk == "cycle_walk" && return proposal, cycle_walk
+    walks = [(share=1.0-p.bud_share, block=1, proposal=proposal),
+             (share=p.bud_share, block=p.bud_block, proposal=build_bud())]
+    return walks, cycle_walk
+end
+
+"""
+    run_walk!(p, partition, proposal, measure, steps, rng; kwargs...)
+
+Run the `proposal` that [`build_run_proposal`](@ref) built for `p` with the sampler it
+needs: `CycleWalk.run_mixed_walk!` for `"cycle_bud"`, and
+[`run_metropolis_hastings!`](@ref) otherwise.
+"""
+function run_walk!(p, partition, proposal, measure, steps, rng; kwargs...)
+    sampler = p.walk == "cycle_bud" ? CycleWalk.run_mixed_walk! :
+                                      run_metropolis_hastings!
+    return sampler(partition, proposal, measure, steps, rng; kwargs...)
+end
+
+"""
+    walk_run_metadata(p, proposal, steps; kwargs...)
+
+The Atlas header metadata that [`run_walk!`](@ref) would record, for a caller that
+writes the header before sampling.
+"""
+function walk_run_metadata(p, proposal, steps; kwargs...)
+    build = p.walk == "cycle_bud" ? CycleWalk.mixed_walk_run_metadata :
+                                    metropolis_hastings_run_metadata
+    return build(proposal, steps; kwargs...)
 end
 
 """
     build_run_diagnostics(p, main_walk) -> RunDiagnostics
 
-The diagnostics `run.run_diagnostics` turns on, for the two-tree cycle walk. The BUD
-walk records none, as in `run_bud_ct_county.jl`: asking for them only warns.
+The diagnostics `run.run_diagnostics` turns on, for the two-tree cycle walk (in
+`"cycle_bud"` too, where they cover its cycle walk steps). The BUD walk records none,
+as in `run_bud_ct_county.jl`: asking for them only warns.
 """
 function build_run_diagnostics(p, main_walk)
     diagnostics = RunDiagnostics()
@@ -453,8 +516,13 @@ scripts have always done on startup.
 function print_params(p)
     @show p.thread_id
     @show p.steps, p.outfreq
-    p.walk == "bud" ? (@show p.walk, p.wilson_prob, p.updown_steps) :
-                      (@show p.two_cycle_walk_frac, p.cycle_walk_steps)
+    if p.walk == "cycle_walk"
+        @show p.two_cycle_walk_frac, p.cycle_walk_steps
+    else
+        @show p.walk, p.wilson_prob, p.updown_steps
+        p.walk == "cycle_bud" &&
+            @show p.two_cycle_walk_frac, p.bud_share, p.bud_block
+    end
     @show p.num_dists, p.pop_dev
     @show p.atlasName
     @show p.node_data

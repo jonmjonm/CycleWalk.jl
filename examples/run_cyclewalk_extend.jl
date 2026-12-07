@@ -14,7 +14,7 @@
 # atlas alone. Pass --toml to supply a config file instead (only for atlases written
 # before config embedding, or to recover from a lost header).
 #
-# For a BUD walk run (`[mcmc] proposal = "bud"`) lengths are chain steps: use
+# For a "bud" or "cycle_bud" run (`[mcmc] proposal`) lengths are chain steps: use
 # --add_steps in place of --add_cycle_walk_steps, and --burn_in counts chain steps too.
 #
 # What is and is not carried across the seam:
@@ -210,12 +210,13 @@ else
 end
 
 # The extension runs the same target with the same graph — only the length changes.
-is_bud = get(params["mcmc"], "proposal", "cycle_walk") == "bud"
-add_flag, other_flag = is_bud ? (:add_steps, :add_cycle_walk_steps) :
+# every walk but the cycle walk counts its length in chain steps
+raw_steps = get(params["mcmc"], "proposal", "cycle_walk") != "cycle_walk"
+add_flag, other_flag = raw_steps ? (:add_steps, :add_cycle_walk_steps) :
                                 (:add_cycle_walk_steps, :add_steps)
 args[other_flag] === nothing || error(
     "--$other_flag does not apply to this run's walk; use --$add_flag")
-length_param = is_bud ? "steps" : "cycle_walk_steps"
+length_param = raw_steps ? "steps" : "cycle_walk_steps"
 args[add_flag] === nothing || (params["mcmc"][length_param] = args[add_flag])
 
 # The output directory of the parent config is irrelevant here: every mode writes
@@ -225,11 +226,11 @@ p = derive_params(params, toml_source; make_output_dir=false)
         measure_params, writer_stats, output_districting, description,
         rng_seed_base, blas_threads, thread_id, steps, outfreq, pctGraphPath,
         checkpoint_tag, save_checkpoint_flag, length_key, run_length, ad_param = p
-unit = is_bud ? "steps" : "cycle-walk steps"
+unit = raw_steps ? "steps" : "cycle-walk steps"
 
 burn_in_length = args[:burn_in]
-burn_in_steps = Int(ceil(is_bud ? burn_in_length :
-                                  burn_in_length/two_cycle_walk_frac))
+burn_in_steps = Int(ceil(raw_steps ? burn_in_length :
+                                     burn_in_length/two_cycle_walk_frac))
 
 # An append cannot update the parent's header, so after the first append the header
 # no longer describes the file: the sidecar written by the previous append is the
@@ -390,7 +391,7 @@ merge!(ad_param, Dict{String, Any}(
     "cumulative_"*length_key      => cumulative_length,
     "chain.history"               => chain_history,
 ))
-is_bud || (ad_param["burn_in_cycle_walk_steps"] = burn_in_length)
+raw_steps || (ad_param["burn_in_cycle_walk_steps"] = burn_in_length)
 
 # ---------------------------------------------------------------------------------
 # Rebuild the chain and restart it from the checkpoint or the parent's last plan.
@@ -431,8 +432,9 @@ proposal, main_walk = build_run_proposal(p, constraints)
 
 # Do not silently carry on, with this walk, a chain that another walk produced.
 if checkpoint !== nothing && checkpoint.data["proposal"] !== nothing && !args[:force]
+    # a name, a weighted mixture of names, or a mixed walk's list of either
     walk_names(d) = d isa AbstractString ? [String(d)] :
-                    sort!([String(x["proposal"]) for x in d])
+                    sort!(reduce(vcat, [walk_names(x["proposal"]) for x in d]))
     saved_walk = walk_names(checkpoint.data["proposal"])
     this_walk = walk_names(describe_proposal(proposal))
     saved_walk == this_walk ||
@@ -448,8 +450,8 @@ measure = build_measure(measure_specs, measure_params;
 # Precompute the run metadata rather than letting run_metropolis_hastings! stamp it,
 # so the header is complete before it is written (:rewrite forces it out early, to
 # get the parent's maps in behind it).
-merge!(ad_param, metropolis_hastings_run_metadata(proposal, (first_step, final_step);
-                                                  seed=rng_seed, output_freq=outfreq))
+merge!(ad_param, walk_run_metadata(p, proposal, (first_step, final_step);
+                                   seed=rng_seed, output_freq=outfreq))
 
 println("\nextending  $atlas_file")
 println("  segment            $parent_segment -> $segment")
@@ -467,8 +469,8 @@ println()
 # Burn in before the writer exists, so nothing from the burn-in period is recorded.
 if burn_in_steps > 0
     println("burning in $burn_in_steps steps ...")
-    run_metropolis_hastings!(partition, proposal, measure,
-                             (resume_step+1, resume_step+burn_in_steps), rng)
+    run_walk!(p, partition, proposal, measure,
+              (resume_step+1, resume_step+burn_in_steps), rng)
 end
 
 # The embedded config is re-embedded in the new segment. When it came from the parent's
@@ -516,9 +518,9 @@ end
 
 run_diagnostics = build_run_diagnostics(p, main_walk)
 
-run_metropolis_hastings!(partition, proposal, measure, (first_step, final_step), rng,
-                         writer=writer, output_freq=outfreq,
-                         run_diagnostics=run_diagnostics, seed=rng_seed);
+run_walk!(p, partition, proposal, measure, (first_step, final_step), rng,
+          writer=writer, output_freq=outfreq,
+          run_diagnostics=run_diagnostics, seed=rng_seed);
 
 close_writer(writer)
 
@@ -536,7 +538,7 @@ if mode == :append
          "step_range", "rng_seed", "write_mode", "forest_resampled_at_resume",
          "resumed_from_checkpoint",
          "cumulative_"*length_key, "chain.history"))
-    is_bud || (lineage["burn_in_cycle_walk_steps"] = burn_in_length)
+    raw_steps || (lineage["burn_in_cycle_walk_steps"] = burn_in_length)
     lineage["appended_"*length_key] = run_length
     open(sidecar, "w") do io
         JSON.print(io, lineage, 2)
