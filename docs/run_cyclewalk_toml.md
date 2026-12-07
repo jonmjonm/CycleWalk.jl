@@ -274,6 +274,8 @@ Rules worth knowing:
 | `description` | string | `""` | Free text recorded in the Atlas header. |
 | `atlas_format_version` | integer | `1` | Atlas format version to write, `1` or `2`. They differ only in how each map's district assignment is stored (see AtlasIO's [atlas_format.md](https://github.com/jonmjonm/AtlasIO.jl/blob/main/atlas_format.md)). `2` makes smaller files, but reading its plans needs a reader that knows version 2 (AtlasIO.jl 0.2.1 or later). |
 | `rng_seed_base` | integer | `454190` | Base RNG seed; see `thread_id`. |
+| `save_checkpoint` | boolean | `false` | Save the chain's final state to `<atlas>.checkpoint.json` when the run finishes — see [Restarting from a checkpoint](#restarting-from-a-checkpoint). |
+| `checkpoint_tag` | string | *none* | Names the checkpoint `<atlas>.<tag>.checkpoint.json`, and turns `save_checkpoint` on unless that is set to `false`. Letters, digits, `_ - + .` only. |
 | `blas_threads` | integer | `0` | `0` leaves BLAS alone; a positive value pins BLAS threads. The spanning-forest log-determinant is BLAS-bound, so this can speed a single serial chain on large-district graphs. |
 
 ## Energies you can name
@@ -515,6 +517,52 @@ records a districting rather than a spanning forest, so on restart a random fore
 drawn consistent with the last recorded partition — the districting itself carries over
 unchanged from the atlas; only the forest coordinate is refreshed. The extension is
 written in the parent's Atlas format version, whatever `atlas_format_version` the config names.
+
+### Restarting from a checkpoint
+
+```bash
+# save the final state (or put save_checkpoint = true in [run])
+julia --project=. run_cyclewalk_toml.jl toml/param_ct.toml --set run.save_checkpoint=true
+# carry on from it
+julia --project=. run_cyclewalk_extend.jl output/ct/<atlas>.jsonl.gz \
+      --from_checkpoint --add_cycle_walk_steps 1e5
+```
+
+An Atlas alone does not hold the whole state of a chain. A checkpoint does: the spanning
+forest, district labels and roots, the RNG state, the last step run (which may be later
+than the last recorded map), and the config as run, command-line overrides included. It
+also keeps a hash of the graph file, so a restart on a changed map is refused. The map
+file itself is not stored, and is still needed.
+
+| Flag of `run_cyclewalk_extend.jl` | Effect |
+| --- | --- |
+| `--from_checkpoint` | restart from `<atlas>.checkpoint.json` |
+| `--tag <t>`, `-t` | restart from `<atlas>.<t>.checkpoint.json` |
+| `--save_tag <t>` | save this segment's final state under the tag `<t>` |
+| `--new_seed` | draw a fresh seed rather than carrying on the saved random stream |
+| `--seed <n>` | the same with a seed you choose, e.g. to repeat a `--new_seed` run |
+
+A new checkpoint is saved when the config asks for one or `--save_tag` is given, under
+`--save_tag` if given and otherwise the tag that was loaded. It belongs to the file the new maps went to (`<atlas>_seg2…` in the
+default `segment` mode). In `append` and `rewrite` modes that is the parent atlas, so
+unless the tag differs the checkpoint you started from is replaced. The Atlas is needed
+only in those two modes.
+
+A restored chain continues the same Markov chain, but not draw for draw as a run that
+never stopped would: proposals sample from hash tables whose layout is not saved.
+Restarting twice from one checkpoint gives the same samples both times. To branch
+several different chains from one state, give each `--new_seed`:
+
+```bash
+julia --project=. run_cyclewalk_extend.jl output/ct/<atlas>.jsonl.gz \
+      --from_checkpoint --new_seed --burn_in 1e4 --add_cycle_walk_steps 1e5
+```
+
+The seed is recorded in the new header and tags the file name
+(`<atlas>_seg2_seed<n>.jsonl.gz`), so the runs can go in parallel. Later segments of a
+branch keep that tag. They start from the
+same plan, so use `--burn_in` before treating them as independent. Both flags also work
+when restarting from an Atlas without a checkpoint.
 
 ## Error messages and what they mean
 

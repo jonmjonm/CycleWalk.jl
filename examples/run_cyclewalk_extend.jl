@@ -4,6 +4,9 @@
 #   julia run_cyclewalk_extend.jl output/grid/<atlas>.jsonl.gz --add_cycle_walk_steps 1e5
 #   julia run_cyclewalk_extend.jl <atlas>.jsonl.gz -s 1e5 --burn_in 1e4
 #   julia run_cyclewalk_extend.jl <atlas>.jsonl.gz -s 1e5 --mode rewrite
+#   julia run_cyclewalk_extend.jl <atlas>.jsonl.gz -s 1e5 --from_checkpoint
+#   julia run_cyclewalk_extend.jl <atlas>.jsonl.gz -s 1e5 --tag warm --save_tag next
+#   julia run_cyclewalk_extend.jl <atlas>.jsonl.gz -s 1e5 --tag warm --new_seed -b 1e4
 #
 # The atlas is expected to have been produced by run_cyclewalk_toml.jl, which embeds
 # its TOML config in the header under "toml_config"; this script reads that back and
@@ -20,6 +23,19 @@
 #     does not replay the parent's random stream;
 #   * step numbering continues from the parent's last map, so map names stay monotone
 #     across segments and the output grid stays aligned.
+#
+# With --from_checkpoint (or --tag <t>, which implies it) the chain restarts instead
+# from "<atlas>[.<t>].checkpoint.json": the saved forest, RNG state and final step are
+# restored, so none of the first three points above applies. The checkpoint carries its
+# own config, so the atlas itself is only needed for --mode rewrite or append. A new
+# checkpoint is saved at the end when the config asks for one (run.save_checkpoint) or
+# --save_tag is given, under --save_tag if given and otherwise the tag that was loaded.
+#
+# --new_seed draws a fresh seed (--seed <n> sets one) in place of the stream the
+# restart would otherwise use, so that several restarts from one state sample
+# different paths. The seed is recorded, and tags the new segment's file name. The
+# chains share their starting state, so give them a --burn_in before treating them as
+# independent.
 #
 # --mode selects where the new maps go:
 #   segment (default)  a new file "<atlas>_seg<n>.jsonl[.gz]" beside the parent
@@ -49,6 +65,11 @@ args = @dictarguments begin
     @argumentoptional String toml_override "--toml"
     @argumentoptional String out_override "--out" "-o"
     @argumentflag force "--force"
+    @argumentflag from_checkpoint "--from_checkpoint"
+    @argumentoptional String tag "--tag" "-t"
+    @argumentoptional String save_tag "--save_tag"
+    @argumentflag new_seed "--new_seed"
+    @argumentoptional Int seed "--seed"
     @positionalrequired String atlas_file
 end
 
@@ -56,48 +77,86 @@ atlas_file = args[:atlas_file]
 mode = Symbol(args[:mode])
 mode in (:segment, :rewrite, :append) ||
     error("--mode must be one of segment, rewrite, append (got \"$(args[:mode])\")")
-isfile(atlas_file) || error("atlas not found: $atlas_file")
+
+args[:new_seed] && args[:seed] !== nothing &&
+    error("--new_seed and --seed both choose the seed; use one")
+# an unseeded generator is seeded from the system's entropy
+chosen_seed = args[:new_seed] ? rand(PCG.PCGStateOneseq(UInt64), 1:10^9) : args[:seed]
+
+checkpoint = (args[:from_checkpoint] || args[:tag] !== nothing) ?
+             load_checkpoint(checkpoint_path(atlas_file; tag=args[:tag])) : nothing
+have_atlas = isfile(atlas_file)
+if !have_atlas
+    checkpoint === nothing && error("atlas not found: $atlas_file")
+    mode == :segment || error("atlas not found: $atlas_file (needed by --mode $mode)")
+end
 
 # ---------------------------------------------------------------------------------
 # Read the parent atlas: its header, its last map, and how many maps it holds.
 # ---------------------------------------------------------------------------------
-println("scanning $atlas_file ...")
-parent_io = smartOpen(atlas_file, "r")
-parent_atlas = openAtlas(parent_io)
-parent_ap = parent_atlas.atlasParam
-parent_version = parse(Int, parent_atlas.formatVersion)
-last_line = ""
-n_parent_maps = 0
-while !eof(parent_io)
-    line = readline(parent_io)
-    isempty(strip(line)) && continue
-    global last_line = line
-    global n_parent_maps += 1
+parent_atlas = nothing
+parent_ap = Dict{String, Any}()
+last_map = nothing
+n_parent_maps = nothing
+if have_atlas
+    println("scanning $atlas_file ...")
+    parent_io = smartOpen(atlas_file, "r")
+    parent_atlas = openAtlas(parent_io)
+    parent_ap = parent_atlas.atlasParam
+    last_line = ""
+    n_parent_maps = 0
+    while !eof(parent_io)
+        line = readline(parent_io)
+        isempty(strip(line)) && continue
+        global last_line = line
+        global n_parent_maps += 1
+    end
+    close(parent_io)
+    n_parent_maps > 0 && (last_map = parseBufferToMap(parent_atlas, last_line))
 end
-close(parent_io)
-n_parent_maps > 0 || error("$atlas_file contains no maps; nothing to resume from")
-last_map = parseBufferToMap(parent_atlas, last_line)
-
-# The parent must have recorded districtings, or there is no plan to restart from.
-isempty(last_map.districting) &&
-    error("$atlas_file was written with output_districting=false, so it records no " *
-          "plans and cannot be extended")
 
 # Map names are "step<N>" (see `output` in src/io/writer.jl); the number is the chain
-# step the map was written at, and the extension picks up immediately after it.
-step_match = match(r"^step(\d+)$", last_map.name)
-step_match === nothing &&
-    error("cannot read a step number from the last map's name \"$(last_map.name)\"; " *
-          "this atlas does not look like a run_cyclewalk_toml.jl run")
-resume_step = parse(Int, step_match.captures[1])
-
-# Either an original run or an earlier segment of one may be extended.
-parent_script = get(parent_ap, "script_name", "")
-if !(parent_script in ("run_cyclewalk_toml.jl", "run_cyclewalk_extend.jl")) &&
-   !args[:force]
-    error("$atlas_file was written by \"$parent_script\", not run_cyclewalk_toml.jl; " *
-          "pass --force to extend it anyway")
+# step the map was written at.
+last_map_step = nothing
+if last_map !== nothing
+    step_match = match(r"^step(\d+)$", last_map.name)
+    step_match === nothing || (last_map_step = parse(Int, step_match.captures[1]))
 end
+
+if checkpoint === nothing
+    n_parent_maps > 0 || error("$atlas_file contains no maps; nothing to resume from")
+    # The parent must have recorded districtings, or there is no plan to restart from.
+    isempty(last_map.districting) &&
+        error("$atlas_file was written with output_districting=false, so it records " *
+              "no plans and can only be extended from a checkpoint")
+    last_map_step === nothing &&
+        error("cannot read a step number from the last map's name " *
+              "\"$(last_map.name)\"; this atlas does not look like a " *
+              "run_cyclewalk_toml.jl run")
+    resume_step = last_map_step
+
+    # Either an original run or an earlier segment of one may be extended.
+    parent_script = get(parent_ap, "script_name", "")
+    if !(parent_script in ("run_cyclewalk_toml.jl", "run_cyclewalk_extend.jl")) &&
+       !args[:force]
+        error("$atlas_file was written by \"$parent_script\", not " *
+              "run_cyclewalk_toml.jl; pass --force to extend it anyway")
+    end
+    parent_version = parse(Int, parent_atlas.formatVersion)
+    parent_date = parent_atlas.date
+else
+    resume_step = checkpoint.step
+    # Adding to the atlas itself is only right if it has not run past the checkpoint.
+    if mode != :segment && last_map_step !== nothing && last_map_step > resume_step
+        error("$atlas_file already reaches step $last_map_step, past the " *
+              "checkpoint's step $resume_step; use --mode segment")
+    end
+    parent_version = have_atlas ? parse(Int, parent_atlas.formatVersion) :
+                     Int(get(checkpoint.metadata, "atlas_format_version", 1))
+    parent_date = have_atlas ? parent_atlas.date :
+                  get(checkpoint.metadata, "atlas_date", nothing)
+end
+last_map_name = last_map === nothing ? nothing : last_map.name
 
 # This script re-derives the run's settings with today's parameterUtils.jl, not the
 # copy the parent actually ran. When the parent embedded its includes, compare them
@@ -128,7 +187,14 @@ if args[:toml_override] !== nothing
     params = TOML.parsefile(args[:toml_override])
     toml_text = read(args[:toml_override], String)
     toml_source = args[:toml_override]
-    println("using config from $toml_source (overriding the atlas header)")
+    println("using config from $toml_source (overriding the recorded one)")
+elseif checkpoint !== nothing
+    checkpoint.config === nothing &&
+        error("$(checkpoint.path) carries no config; pass --toml <config.toml>")
+    toml_text = checkpoint.config
+    params = TOML.parse(toml_text)
+    toml_source = checkpoint.path
+    println("using the config saved in $toml_source")
 elseif haskey(parent_ap, "toml_config")
     toml_text = String(parent_ap["toml_config"])
     params = TOML.parse(toml_text)
@@ -152,7 +218,7 @@ p = derive_params(params, toml_source; make_output_dir=false)
         writer_stats, area_col,
         node_border_col, edge_perimeter_col, output_districting, description,
         rng_seed_base, blas_threads, thread_id, steps, outfreq, pctGraphPath,
-        ad_param = p
+        checkpoint_tag, save_checkpoint_flag, ad_param = p
 
 burn_in_cycle_walk_steps = args[:burn_in]
 burn_in_steps = Int(ceil(burn_in_cycle_walk_steps/two_cycle_walk_frac))
@@ -161,17 +227,24 @@ burn_in_steps = Int(ceil(burn_in_cycle_walk_steps/two_cycle_walk_frac))
 # no longer describes the file: the sidecar written by the previous append is the
 # authority on where the chain had got to.
 lineage_sidecar = atlas_file*".lineage.json"
-parent_lineage = (mode == :append && isfile(lineage_sidecar)) ?
+parent_lineage = (checkpoint === nothing && mode == :append &&
+                  isfile(lineage_sidecar)) ?
                  JSON.parsefile(lineage_sidecar) : nothing
 parent_lineage === nothing ||
     println("reading the lineage of previous appends from $lineage_sidecar")
 
 # Segment index and the seed derived from it: every segment of a chain draws from a
 # different stream, so an extension continues the chain rather than replaying it.
-parent_segment = parent_lineage !== nothing ?
+parent_segment = checkpoint !== nothing ?
+                 Int(get(checkpoint.metadata, "segment", 1)) :
+                 parent_lineage !== nothing ?
                  Int(parent_lineage["segment"]) : Int(get(parent_ap, "segment", 1))
 segment = parent_segment + 1
-rng_seed = rng_seed_base + 15123*thread_id + 7919*segment
+# Unless a seed was chosen, a checkpoint carries on the parent's random stream (no new
+# seed), and an atlas restart derives one from the segment index.
+rng_seed = chosen_seed !== nothing ? chosen_seed :
+           checkpoint !== nothing ? nothing :
+           rng_seed_base + 15123*thread_id + 7919*segment
 
 first_step = resume_step + burn_in_steps + 1
 final_step = first_step + steps - 1
@@ -186,31 +259,40 @@ blas_threads > 0 && BLAS.set_num_threads(blas_threads)
 
 Insert `tag` into an atlas file name, before its `.jsonl[.gz]` extension — the
 extension has to be preserved verbatim, since `smartOpen` picks its codec from it.
-With `strip_seg`, an existing `_seg<n>` tag is dropped first.
+With `strip_seg`, an existing `_seg<n>` or `_seg<n>_seed<s>` tag is dropped first.
 """
 function insert_tag(path::AbstractString, tag::AbstractString; strip_seg::Bool=false)
     dir, file = dirname(path), basename(path)
     i = findfirst(".jsonl", file)
     stem, ext = i === nothing ? (file, "") : (file[1:first(i)-1], file[first(i):end])
-    strip_seg && (stem = replace(stem, r"_seg\d+$" => ""))
+    strip_seg && (stem = replace(stem, r"_seg\d+(_seed\d+)?$" => ""))
     return joinpath(dir, stem*tag*ext)
 end
 
 """
-    segment_path(path, n)
+    segment_path(path, n, seed=nothing)
 
-Name of the `n`th segment of the chain `path` belongs to. An existing `_seg<m>` tag is
+Name of the `n`th segment of the chain `path` belongs to, with `_seed<seed>` added when
+a seed was chosen, so that restarts with different seeds do not collide. Without a new
+seed, the `_seed<s>` of `path` is kept, so each branch keeps its own names. An existing
+`_seg<m>` tag is
 replaced rather than appended to, so a chain of segments is named `<base>_seg2`,
 `<base>_seg3`, … rather than accreting suffixes.
 """
-segment_path(path::AbstractString, n::Integer) =
-    insert_tag(path, "_seg$(n)"; strip_seg=true)
+function segment_path(path::AbstractString, n::Integer, seed=nothing)
+    if seed === nothing
+        m = match(r"_seg\d+_seed(\d+)(?=\.jsonl|$)", basename(path))
+        m === nothing || (seed = m.captures[1])
+    end
+    tag = seed === nothing ? "_seg$(n)" : "_seg$(n)_seed$(seed)"
+    return insert_tag(path, tag; strip_seg=true)
+end
 
 rewrite_target = nothing   # set in :rewrite mode: the file the finished copy replaces
 if args[:out_override] !== nothing
     output_file_path = args[:out_override]
 elseif mode == :segment
-    output_file_path = segment_path(atlas_file, segment)
+    output_file_path = segment_path(atlas_file, segment, chosen_seed)
 elseif mode == :rewrite
     output_file_path = insert_tag(atlas_file, "_extending")
     rewrite_target = atlas_file
@@ -228,10 +310,24 @@ if mode != :append && output_file_path != atlas_file
               "been written already")
 end
 
+# Named now, so that a bad tag stops the run before it starts. A restart saves under
+# the tag it read, so that it never replaces a checkpoint it was not started from.
+checkpoint_out = nothing
+if save_checkpoint_flag || args[:save_tag] !== nothing
+    checkpoint_out = checkpoint_path(
+        rewrite_target === nothing ? output_file_path : rewrite_target;
+        tag=args[:save_tag] !== nothing ? args[:save_tag] :
+            checkpoint !== nothing ? args[:tag] : checkpoint_tag)
+end
+
 # ---------------------------------------------------------------------------------
 # Provenance: this segment's own record, plus the chain's history back to segment 1.
 # ---------------------------------------------------------------------------------
-if parent_lineage !== nothing
+if checkpoint !== nothing
+    parent_seed = get(checkpoint.metadata, "rng_seed", nothing)
+    parent_steps = get(checkpoint.metadata, "cycle_walk_steps", nothing)
+    prior_history = Any[h for h in get(checkpoint.metadata, "chain.history", [])]
+elseif parent_lineage !== nothing
     # Continuing a chain of appends: the previous append's own record.
     parent_seed = get(parent_lineage, "rng_seed", nothing)
     parent_steps = get(parent_lineage, "appended_cycle_walk_steps", nothing)
@@ -251,9 +347,9 @@ original_atlas = isempty(prior_history) ? basename(atlas_file) :
 parent_record = Dict{String, Any}(
     "atlas"               => basename(atlas_file),
     "segment"             => parent_segment,
-    "date"                => parent_atlas.date,
+    "date"                => parent_date,
     "maps"                => n_parent_maps,
-    "final_map"           => last_map.name,
+    "final_map"           => last_map_name,
     "final_recorded_step" => resume_step,
     "cycle_walk_steps"    => parent_steps,
     "rng_seed"            => parent_seed,
@@ -271,9 +367,11 @@ merge!(ad_param, Dict{String, Any}(
     "original_atlas"              => original_atlas,
     "extends_atlas"               => basename(atlas_file),
     "extends_atlas_path"          => atlas_file,
-    "extends_atlas_date"          => parent_atlas.date,
+    "extends_atlas_date"          => parent_date,
     "resume_step"                 => resume_step,
-    "resume_map"                  => last_map.name,
+    "resume_map"                  => checkpoint === nothing ? last_map_name : nothing,
+    "resumed_from_checkpoint"     => checkpoint === nothing ? nothing :
+                                     basename(checkpoint.path),
     "burn_in_cycle_walk_steps"    => burn_in_cycle_walk_steps,
     "burn_in_steps"               => burn_in_steps,
     "burn_in_step_range"          => burn_in_steps > 0 ?
@@ -281,39 +379,50 @@ merge!(ad_param, Dict{String, Any}(
     "step_range"                  => [first_step, final_step],
     "rng_seed"                    => rng_seed,
     "write_mode"                  => String(mode),
-    "forest_resampled_at_resume"  => true,
+    "forest_resampled_at_resume"  => checkpoint === nothing,
     "cumulative_cycle_walk_steps" => cumulative_cycle_walk_steps,
     "chain.history"               => chain_history,
 ))
 
 # ---------------------------------------------------------------------------------
-# Rebuild the chain and restart it from the parent's last plan.
+# Rebuild the chain and restart it from the checkpoint or the parent's last plan.
 # ---------------------------------------------------------------------------------
 base_graph = BaseGraph(pctGraphPath, pop_col, inc_node_data=node_data,
                        area_col=area_col, node_border_col=node_border_col,
                        edge_perimeter_col=edge_perimeter_col)
+haskey(params["plans"], "derive") &&
+    derive_node_columns!(base_graph, params["plans"]["derive"])
 graph = Graph(base_graph, geo_units)
 
 constraints = initialize_constraints()
 add_constraint!(constraints, PopulationConstraint(graph, num_dists, pop_dev))
 
-rng = PCG.PCGStateOneseq(UInt64, rng_seed)
+if checkpoint !== nothing
+    rng = chosen_seed === nothing ? restore_rng(checkpoint) :
+          PCG.PCGStateOneseq(UInt64, chosen_seed)
+    partition = restore_partition(checkpoint, graph; graph_file=pctGraphPath)
+    partition.num_dists == num_dists ||
+        error("the checkpoint has $(partition.num_dists) districts but the config " *
+              "asks for $num_dists")
+else
+    rng = PCG.PCGStateOneseq(UInt64, rng_seed)
 
-# The atlas records exactly the assignment type the partition constructor takes: a
-# Dict from each node's one-tuple key to its district (see `get_node_map` in
-# src/io/writer.jl and `flatten_assignment` in src/partition/mfr_partition_ext.jl).
-seed_assignment = Dict{Tuple{Vararg{String}}, Int}(last_map.districting)
-partition = LinkCutPartition(MultiLevelPartition(graph, seed_assignment), rng)
-partition.num_dists == num_dists ||
-    error("the atlas' last map has $(partition.num_dists) districts but the config " *
-          "asks for $num_dists")
-# The constructor labels districts by the link-cut tree's scan order, so restore the
-# labels the parent recorded: district d in this segment is then the same district d
-# the parent wrote out.
-relabel_districts!(partition, seed_assignment)
+    # The atlas records exactly the assignment type the partition constructor takes: a
+    # Dict from each node's one-tuple key to its district (see `get_node_map` in
+    # src/io/writer.jl and `flatten_assignment` in src/partition/mfr_partition_ext.jl).
+    seed_assignment = Dict{Tuple{Vararg{String}}, Int}(last_map.districting)
+    partition = LinkCutPartition(MultiLevelPartition(graph, seed_assignment), rng)
+    partition.num_dists == num_dists ||
+        error("the atlas' last map has $(partition.num_dists) districts but the config " *
+              "asks for $num_dists")
+    # The constructor labels districts by the link-cut tree's scan order, so restore the
+    # labels the parent recorded: district d in this segment is then the same district d
+    # the parent wrote out.
+    relabel_districts!(partition, seed_assignment)
+end
 satisfies_constraints(partition, constraints; check_population=true) ||
-    error("the atlas' last map does not satisfy the config's constraints; the atlas " *
-          "and the config do not describe the same run")
+    error("the starting plan does not satisfy the config's constraints; it and the " *
+          "config do not describe the same run")
 
 cycle_walk = build_two_tree_cycle_walk(constraints)
 internal_walk = build_one_tree_cycle_walk(constraints)
@@ -333,13 +442,16 @@ merge!(ad_param, metropolis_hastings_run_metadata(proposal, (first_step, final_s
 println("\nextending  $atlas_file")
 println("  segment            $parent_segment -> $segment")
 println("  mode               $mode -> $output_file_path")
-println("  resuming from      $(last_map.name) ($n_parent_maps maps in the parent)")
+println("  resuming from      " * (checkpoint === nothing ?
+        "$last_map_name ($n_parent_maps maps in the parent)" :
+        "step $resume_step of $(basename(checkpoint.path))"))
 println("  burn in            $burn_in_cycle_walk_steps cycle-walk steps " *
         "($burn_in_steps steps, unwritten)")
 println("  adding             $add_cycle_walk_steps cycle-walk steps " *
         "($steps steps), output every $outfreq")
 println("  steps              $first_step - $final_step")
-println("  rng seed           $rng_seed")
+println("  rng seed           " *
+        (rng_seed === nothing ? "restored from the checkpoint" : "$rng_seed"))
 println()
 
 # Burn in before the writer exists, so nothing from the burn-in period is recorded.
@@ -418,6 +530,7 @@ if mode == :append
         ("segment", "original_atlas", "extends_atlas", "resume_step", "resume_map",
          "burn_in_cycle_walk_steps", "burn_in_steps", "burn_in_step_range",
          "step_range", "rng_seed", "write_mode", "forest_resampled_at_resume",
+         "resumed_from_checkpoint",
          "cumulative_cycle_walk_steps", "chain.history"))
     lineage["appended_cycle_walk_steps"] = add_cycle_walk_steps
     open(sidecar, "w") do io
@@ -428,3 +541,20 @@ if mode == :append
 end
 
 println("CycleWalk extension completed. Output written to $output_file_path")
+
+if checkpoint_out !== nothing
+    save_checkpoint(checkpoint_out, partition, rng; step=final_step,
+                    graph_file=pctGraphPath,
+                    config=sprint(TOML.print, params),
+                    metadata=Dict{String, Any}(
+                        "atlas"                => basename(output_file_path),
+                        "atlas_date"           => mode == :append ?
+                                                  parent_date : writer.atlas.date,
+                        "atlas_format_version" => parent_version,
+                        "segment"              => segment,
+                        "rng_seed"             => rng_seed,
+                        "cycle_walk_steps"     => add_cycle_walk_steps,
+                        "cumulative_cycle_walk_steps" => cumulative_cycle_walk_steps,
+                        "chain.history"        => chain_history))
+    println("Checkpoint written to $checkpoint_out")
+end
