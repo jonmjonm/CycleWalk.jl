@@ -30,8 +30,8 @@ params=TOML.parsefile(toml_config_file) # parse TOML config file
 
 # override TOML config values with command line config values
 params["run"]["thread_id"]= args[:thread_id]!=nothing ? args[:thread_id] : params["run"]["thread_id"]
-params["mcmc"]["two_cycle_walk_frac"]= args[:two_cycle_walk_frac]!=nothing ?  args[:two_cycle_walk_frac] : params["mcmc"]["two_cycle_walk_frac"]
-params["mcmc"]["cycle_walk_steps"]= args[:cycle_walk_steps]!=nothing ?  args[:cycle_walk_steps] : params["mcmc"]["cycle_walk_steps"]
+args[:two_cycle_walk_frac] === nothing || (params["mcmc"]["two_cycle_walk_frac"] = args[:two_cycle_walk_frac])
+args[:cycle_walk_steps] === nothing || (params["mcmc"]["cycle_walk_steps"] = args[:cycle_walk_steps])
 params["measure"]["gamma"]= args[:gamma]!=nothing ? args[:gamma] : get(params["measure"], "gamma", 0.0)
 params["measure"]["iso_weight"]= args[:iso_weight]!=nothing ? args[:iso_weight] : get(params["measure"], "iso_weight", 0.0)
 params["plans"]["pop_dev"]= args[:pop_dev]!=nothing ? args[:pop_dev] : params["plans"]["pop_dev"]
@@ -64,6 +64,6 @@ ensure_writable(derived_params.output_file_path, derived_params.io_mode;
         edge_perimeter_col, compress, output_districting, io_mode,
         description, atlas_format_version, rng_seed_base, blas_threads,
         rng_seed, steps, outfreq, atlasName, output_file_path, pctGraphPath,
-        checkpoint_file, ad_param = derived_params
+        checkpoint_file, walk, length_key, run_length, ad_param = derived_params
 
 print_params(derived_params)
