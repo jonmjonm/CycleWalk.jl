@@ -75,6 +75,10 @@ function derive_params(
     rng_seed_base      = get(params["run"], "rng_seed_base", 454190)    # base RNG seed (see rng_seed below)
     blas_threads       = Int(get(params["run"], "blas_threads", 0))     # 0 = leave BLAS default; else pin
     run_diagnostics_flag = params["run"]["run_diagnostics"]
+    # end-of-run checkpoint (see `save_checkpoint`); naming a tag turns it on
+    checkpoint_tag     = get(params["run"], "checkpoint_tag", nothing)
+    save_checkpoint_flag = get(params["run"], "save_checkpoint",
+                               checkpoint_tag !== nothing)
 
     node_data = Set(node_data) # change from vector to Set
     @assert 0 ≤ two_cycle_walk_frac ≤ 1
@@ -94,6 +98,9 @@ function derive_params(
     atlasName *= ".jsonl"*compress
     output_file_path = joinpath(outputDirectory... , atlasName)
     make_output_dir && mkpath(dirname(output_file_path))
+    # named here so that a bad tag stops the run before it starts
+    checkpoint_file = save_checkpoint_flag ?
+        checkpoint_path(output_file_path; tag=checkpoint_tag) : nothing
 
     pctGraphPath = joinpath(map_directory... , map_file)
     isfile(pctGraphPath) || error("map file not found: $pctGraphPath")
@@ -124,6 +131,7 @@ function derive_params(
             edge_perimeter_col, compress, output_districting, io_mode,
             description, atlas_format_version, rng_seed_base, blas_threads, run_diagnostics_flag,
             rng_seed, steps, outfreq, atlasName, output_file_path, pctGraphPath,
+            checkpoint_tag, save_checkpoint_flag, checkpoint_file,
             ad_param)
 end
 

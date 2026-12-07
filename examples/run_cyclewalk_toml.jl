@@ -80,3 +80,22 @@ run_metropolis_hastings!(partition, proposal, measure, steps, rng,
 close_writer(writer)
 println("CycleWalk completed. Output written to $output_file_path")
 
+# [run] save_checkpoint / checkpoint_tag: save the final state, to restart from with
+# `run_cyclewalk_extend.jl <atlas> --from_checkpoint`.
+if checkpoint_file !== nothing
+    save_checkpoint(checkpoint_file, partition, rng; step=steps, proposal=proposal,
+                    graph_file=pctGraphPath,
+                    # the config as run, command-line overrides included
+                    config=sprint(TOML.print, params),
+                    metadata=Dict{String, Any}(
+                        "atlas"                       => basename(output_file_path),
+                        "atlas_date"                  => writer.atlas.date,
+                        "atlas_format_version"        => atlas_format_version,
+                        "segment"                     => 1,
+                        "rng_seed"                    => rng_seed,
+                        "cycle_walk_steps"            => cycle_walk_steps,
+                        "cumulative_cycle_walk_steps" => cycle_walk_steps,
+                        "chain.history"               => Any[]))
+    println("Checkpoint written to $checkpoint_file")
+end
+
