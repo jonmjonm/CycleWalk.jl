@@ -392,8 +392,10 @@ elseif parent_lineage !== nothing
 else
     parent_seed = get(parent_ap, "rng_seed", nothing)
     if parent_seed === nothing
-        cp = get(parent_ap, "chain.parameters", nothing)
-        parent_seed = cp isa AbstractDict ? get(cp, "seed", nothing) : nothing
+        # not `cp`: before Julia 1.12 a script cannot assign over that Base name
+        chain_parameters = get(parent_ap, "chain.parameters", nothing)
+        parent_seed = chain_parameters isa AbstractDict ?
+                      get(chain_parameters, "seed", nothing) : nothing
     end
     parent_steps = get(parent_ap, length_key, nothing)
     prior_history = Any[h for h in get(parent_ap, "chain.history", [])]
