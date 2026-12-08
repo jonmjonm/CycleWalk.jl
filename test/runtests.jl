@@ -146,6 +146,8 @@ include(joinpath(testdir, "test_modify_edge_weights.jl"))
 include(joinpath(testdir, "test_config_helpers.jl"))
 include(joinpath(testdir, "test_extend.jl"))
 include(joinpath(testdir, "test_checkpoint.jl"))
+include(joinpath(testdir, "test_atlas_check.jl"))
+include(joinpath(testdir, "test_runner_scripts.jl"))
 include(joinpath(testdir, "test_docs_coverage.jl"))
 @testset verbose = true "observables_and_diagnostics" begin
     include(joinpath(testdir, "test_observables_diagnostics.jl"))
@@ -157,6 +159,7 @@ tests = [
     "small_square_p88_polsby_popper",
     "small_square_p88_bud_walk", # uses helpers from the weighted/polsby_popper cases
     "test_mixed_walk", # uses helpers from the bud walk and weighted cases
+    "test_two_tree_fraction", # uses helpers from the bud walk and polsby_popper cases
     "test_constraints",
     "test_budgeted_region_constraint",
     "test_budgeted_region_mfr_translation",

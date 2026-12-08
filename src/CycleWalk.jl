@@ -304,6 +304,7 @@ include("./chains/parallel_tempering.jl")
 include("./chains/pt_heat_bath.jl")
 include("./io/run_metadata.jl")
 include("./io/checkpoint.jl")
+include("./io/atlas_check.jl")
 
 # include("./parallel_tempering_multiprocessing.jl")
 end # module

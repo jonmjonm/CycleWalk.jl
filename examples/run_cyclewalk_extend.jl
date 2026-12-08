@@ -14,6 +14,12 @@
 # atlas alone. Pass --toml to supply a config file instead (only for atlases written
 # before config embedding, or to recover from a lost header).
 #
+# What the original command line set (flags and --set) is listed in the header under
+# "cli_overrides" and applied to that config. --set <table>.<key>=<value> works here too.
+# Before sampling, the energies and weights, districts, population bounds and walk are
+# compared with the parent's header, and a difference stops the run. Use --change_target
+# to sample a different measure on purpose (segment mode only), --force for another walk.
+#
 # For a "bud" or "cycle_bud" run (`[mcmc] proposal`) lengths are chain steps: use
 # --add_steps in place of --add_cycle_walk_steps, and --burn_in counts chain steps too.
 #
@@ -61,6 +67,9 @@ using JSON
 using UnPack, TOML, ArgMacros
 include("parameterUtils.jl") # derive_params / print_params
 
+# `--set <table>.<key>=<value>`, repeatable, as run_cyclewalk_toml.jl takes it
+set_overrides = take_set_overrides!(ARGS)
+
 args = @dictarguments begin
     @argumentoptional Number add_cycle_walk_steps "--add_cycle_walk_steps" "-s"
     @argumentoptional Number add_steps "--add_steps"
@@ -69,6 +78,7 @@ args = @dictarguments begin
     @argumentoptional String toml_override "--toml"
     @argumentoptional String out_override "--out" "-o"
     @argumentflag force "--force"
+    @argumentflag change_target "--change_target"
     @argumentflag from_checkpoint "--from_checkpoint"
     @argumentoptional String tag "--tag" "-t"
     @argumentoptional String save_tag "--save_tag"
@@ -81,6 +91,9 @@ atlas_file = args[:atlas_file]
 mode = Symbol(args[:mode])
 mode in (:segment, :rewrite, :append) ||
     error("--mode must be one of segment, rewrite, append (got \"$(args[:mode])\")")
+args[:change_target] && mode != :segment &&
+    error("--change_target needs --mode segment: one atlas should not mix samples " *
+          "of two measures")
 
 args[:new_seed] && args[:seed] !== nothing &&
     error("--new_seed and --seed both choose the seed; use one")
@@ -209,7 +222,42 @@ else
           "embedding); pass --toml <config.toml> to supply one")
 end
 
-# The extension runs the same target with the same graph — only the length changes.
+# What the command line set, in the run and its earlier extensions. The recorded config
+# file plus this list gives the settings in use; a checkpoint's config already includes
+# them, and a config given with --toml replaces both.
+lineage_sidecar = atlas_file*".lineage.json"
+recorded = if args[:toml_override] !== nothing
+    Dict{String, Any}()
+elseif checkpoint !== nothing && haskey(checkpoint.metadata, "cli_overrides")
+    checkpoint.metadata["cli_overrides"]
+elseif checkpoint === nothing && isfile(lineage_sidecar) &&
+       haskey(JSON.parsefile(lineage_sidecar), "cli_overrides")
+    JSON.parsefile(lineage_sidecar)["cli_overrides"]   # appends cannot update a header
+else
+    get(parent_ap, "cli_overrides", Dict{String, Any}())
+end
+cli_overrides = OrderedDict{String, Any}(
+    String(k) => recorded[k] for k in sort!(collect(keys(recorded))))
+from_header = args[:toml_override] === nothing && checkpoint === nothing
+from_header && apply_set_overrides!(params, cli_overrides)
+
+# an Atlas written before flags were listed still shows its thread_id in its seed
+if from_header && !haskey(cli_overrides, "run.thread_id")
+    thread_id = recover_thread_id(parent_ap,
+                                  get(params["run"], "rng_seed_base", 454190))
+    if thread_id !== nothing && thread_id != params["run"]["thread_id"]
+        println("the parent ran with thread_id $thread_id, read from its seed")
+        params["run"]["thread_id"] = cli_overrides["run.thread_id"] = thread_id
+    end
+end
+
+length_flags = Dict("mcmc.cycle_walk_steps" =>
+                        (args[:add_cycle_walk_steps], "--add_cycle_walk_steps"),
+                    "mcmc.steps" => (args[:add_steps], "--add_steps"))
+apply_set_overrides!(params, set_overrides; named_flags=length_flags)
+merge!(cli_overrides, set_overrides)
+
+# Unless --change_target is given, the extension samples what the parent sampled.
 # every walk but the cycle walk counts its length in chain steps
 raw_steps = get(params["mcmc"], "proposal", "cycle_walk") != "cycle_walk"
 add_flag, other_flag = raw_steps ? (:add_steps, :add_cycle_walk_steps) :
@@ -221,7 +269,8 @@ args[add_flag] === nothing || (params["mcmc"][length_param] = args[add_flag])
 
 # The output directory of the parent config is irrelevant here: every mode writes
 # beside the parent atlas, so skip creating it.
-p = derive_params(params, toml_source; make_output_dir=false)
+p = derive_params(params, toml_source; make_output_dir=false,
+                  cli_overrides=cli_overrides)
 @unpack two_cycle_walk_frac, num_dists, pop_dev, pop_col, measure_specs,
         measure_params, writer_stats, output_districting, description,
         rng_seed_base, blas_threads, thread_id, steps, outfreq, pctGraphPath,
@@ -235,7 +284,6 @@ burn_in_steps = Int(ceil(raw_steps ? burn_in_length :
 # An append cannot update the parent's header, so after the first append the header
 # no longer describes the file: the sidecar written by the previous append is the
 # authority on where the chain had got to.
-lineage_sidecar = atlas_file*".lineage.json"
 parent_lineage = (checkpoint === nothing && mode == :append &&
                   isfile(lineage_sidecar)) ?
                  JSON.parsefile(lineage_sidecar) : nothing
@@ -344,8 +392,10 @@ elseif parent_lineage !== nothing
 else
     parent_seed = get(parent_ap, "rng_seed", nothing)
     if parent_seed === nothing
-        cp = get(parent_ap, "chain.parameters", nothing)
-        parent_seed = cp isa AbstractDict ? get(cp, "seed", nothing) : nothing
+        # not `cp`: before Julia 1.12 a script cannot assign over that Base name
+        chain_parameters = get(parent_ap, "chain.parameters", nothing)
+        parent_seed = chain_parameters isa AbstractDict ?
+                      get(chain_parameters, "seed", nothing) : nothing
     end
     parent_steps = get(parent_ap, length_key, nothing)
     prior_history = Any[h for h in get(parent_ap, "chain.history", [])]
@@ -424,10 +474,6 @@ else
     # the parent wrote out.
     relabel_districts!(partition, seed_assignment)
 end
-satisfies_constraints(partition, constraints; check_population=true) ||
-    error("the starting plan does not satisfy the config's constraints; it and the " *
-          "config do not describe the same run")
-
 proposal, main_walk = build_run_proposal(p, constraints)
 
 # Do not silently carry on, with this walk, a chain that another walk produced.
@@ -446,6 +492,33 @@ end
 measure = build_measure(measure_specs, measure_params;
                         context=(graph=graph, base_graph=base_graph,
                                  num_dists=num_dists, pop_col=pop_col))
+
+# Stop if this would not continue the parent's run: older Atlases do not list every
+# setting their command line changed.
+if have_atlas
+    problems = args[:change_target] ? String[] :
+        CycleWalk.atlas_mismatches(parent_ap, measure, constraints, partition)
+
+    # the walk does not change what is sampled, but a different one should be chosen
+    old = get(get(parent_ap, "chain.parameters", Dict()), "proposal", nothing)
+    chose_walk = args[:force] || any(startswith("mcmc."), keys(set_overrides))
+    if old !== nothing && !chose_walk
+        new = walk_run_metadata(p, proposal, 1)["chain.parameters"]["proposal"]
+        old, new = JSON.json(old), JSON.json(new)
+        JSON.parse(old) == JSON.parse(new) ||
+            push!(problems, "walk: the atlas has $old; this run has $new")
+    end
+
+    isempty(problems) || error(
+        "this would not continue the run in $atlas_file:\n  " *
+        join(problems, "\n  ") *
+        "\nGive the values the run used with --set <table>.<key>=<value> (for " *
+        "example --set measure.iso_weight=0.3). To change them on purpose, use " *
+        "--change_target for the measure and constraints, --force for the walk.")
+end
+satisfies_constraints(partition, constraints; check_population=true) ||
+    error("the starting plan does not satisfy the config's constraints; it and the " *
+          "config do not describe the same run")
 
 # Precompute the run metadata rather than letting run_metropolis_hastings! stamp it,
 # so the header is complete before it is written (:rewrite forces it out early, to
@@ -538,6 +611,7 @@ if mode == :append
          "step_range", "rng_seed", "write_mode", "forest_resampled_at_resume",
          "resumed_from_checkpoint",
          "cumulative_"*length_key, "chain.history"))
+    lineage["cli_overrides"] = cli_overrides
     raw_steps || (lineage["burn_in_cycle_walk_steps"] = burn_in_length)
     lineage["appended_"*length_key] = run_length
     open(sidecar, "w") do io
@@ -562,6 +636,7 @@ if checkpoint_out !== nothing
                         "rng_seed"             => rng_seed,
                         length_key             => run_length,
                         "cumulative_"*length_key => cumulative_length,
+                        "cli_overrides"        => cli_overrides,
                         "chain.history"        => chain_history))
     println("Checkpoint written to $checkpoint_out")
 end

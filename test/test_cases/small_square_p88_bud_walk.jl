@@ -92,8 +92,9 @@ function exact_plan_distribution(
 end
 
 """
-Run `records` samples (every `thin` MH steps) of a `bud_frac` BUD / internal-walk
-mixture and return the visited canonical plans' frequencies.
+Run `records` samples, every `thin` steps, and return the visited canonical plans'
+frequencies. The chain is the BUD walk unless `advance!(partition, measure, steps, rng)`
+is given to run some other one.
 """
 function observed_plan_frequencies(
     graph::MultiLevelGraph,
@@ -106,14 +107,18 @@ function observed_plan_frequencies(
     thin::Int=4,
     seed::Int=1241909,
     series::Union{Nothing,Vector{Int}}=nothing,
-    plan_ids::Dict=Dict{Tuple{Vararg{Int}}, Int}()
+    plan_ids::Dict=Dict{Tuple{Vararg{Int}}, Int}(),
+    advance!::Union{Nothing,Function}=nothing
 )
     rng = PCG.PCGStateOneseq(UInt64, seed)
     partition = LinkCutPartition(graph, constraints, 4; rng=rng)
-    proposal =  build_bud_walk(constraints)
+    if advance! === nothing
+        bud = build_bud_walk(constraints)
+        advance! = (p, m, n, r) -> run_metropolis_hastings!(p, bud, m, n, r)
+    end
     counts = Dict{Tuple{Vararg{Int}}, Int}()
     for _ in 1:records
-        run_metropolis_hastings!(partition, proposal, measure, thin, rng)
+        advance!(partition, measure, thin, rng)
         plan = canonical_plan(partition.node_to_dist)
         counts[plan] = get(counts, plan, 0) + 1
         series === nothing || push!(series, get!(plan_ids, plan, length(plan_ids) + 1))
@@ -121,12 +126,13 @@ function observed_plan_frequencies(
     return Dict(p => c / records for (p, c) in counts)
 end
 
-function test_plan_distribution(graph, constraints, measure, gamma, iso_weight, plans)
+function test_plan_distribution(graph, constraints, measure, gamma, iso_weight, plans;
+                                label="BUD plan classes", kwargs...)
     exact = exact_plan_distribution(graph, plans, gamma, iso_weight)
     series = Int[]
     plan_ids = Dict{Tuple{Vararg{Int}}, Int}()
     observed = observed_plan_frequencies(graph, constraints, measure;
-                                         series=series, plan_ids=plan_ids)
+                                         series=series, plan_ids=plan_ids, kwargs...)
 
     # no plan outside the enumerated set
     @test all(haskey(exact, p) for p in keys(observed))
@@ -151,7 +157,7 @@ function test_plan_distribution(graph, constraints, measure, gamma, iso_weight, 
     light = 1.0 - sum(values(heavy))         # all other plans, pooled
     light > 1e-9 && (heavy[:light] = light)
     @test mc_matches(series, id -> (c = class_of(plan_of_id[id]); haskey(heavy, c) ? c : :light),
-                     heavy; label="BUD plan classes")
+                     heavy; label=label)
 end
 
 name = "small square test graph, BUD walk plan distribution, 4 districts, pop=8"
