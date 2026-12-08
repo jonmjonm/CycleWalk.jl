@@ -127,13 +127,16 @@ end
 """
     annealed_importance_sampling_run_metadata(measure, total_steps,
         base_steps_per_sample, steps_per_annealing;
-        seed=nothing, path=nothing, proposal=nothing, ntasks=1, extra=Dict())
+        seed=nothing, path=nothing, proposal=nothing, ntasks=1, first_sample=1,
+        base_burn_in=0, extra=Dict())
 
 Build the run-metadata dict for an annealed-importance-sampling CycleWalk run
 ([`run_annealed_importance_sampling!`](@ref)). `run_annealed_importance_sampling!`
 stamps this automatically. The annealing-path endpoints (`weights_at(path, 0)` and
 `weights_at(path, 1)`, labelled by score) are recorded directly — `path` mirrors the
 driver's own default (`linear_path` from the target weights when `nothing`).
+`first_sample` (the number of the run's first sample, past 1 for an extension) and
+`base_burn_in` (base-chain steps before the first sample) are recorded too.
 
 Unlike AIS's old `modify_measure!` closure, an `AnnealPath` is introspectable by
 construction (the same seam `run_annealed_smc!` and `run_parallel_tempering!` use),
@@ -149,6 +152,8 @@ function annealed_importance_sampling_run_metadata(
     path::Union{AnnealPath, Function, Nothing}=nothing,
     proposal::Union{Function, Vector, Nothing}=nothing,
     ntasks::Int=1,
+    first_sample::Integer=1,
+    base_burn_in::Integer=0,
     extra::AbstractDict=Dict{String, Any}(),
 )
     scores, target_w = measure_scores_and_targets(measure)
@@ -162,6 +167,8 @@ function annealed_importance_sampling_run_metadata(
         "base_steps_per_sample" => base_steps_per_sample,
         "steps_per_annealing"   => steps_per_annealing,
         "n_samples"             => div(total_steps, base_steps_per_sample),
+        "first_sample"          => first_sample,
+        "base_burn_in"          => base_burn_in,
         "ntasks"                => ntasks,
         "threads"               => Threads.nthreads(),
         "weights.base"          => _label_weights(scores, weights_at(p, 0.0), measure),

@@ -311,40 +311,7 @@ blas_threads > 0 && BLAS.set_num_threads(blas_threads)
 # ---------------------------------------------------------------------------------
 # Where the new maps go.
 # ---------------------------------------------------------------------------------
-"""
-    insert_tag(path, tag; strip_seg=false)
-
-Insert `tag` into an atlas file name, before its `.jsonl[.gz]` extension — the
-extension has to be preserved verbatim, since `smartOpen` picks its codec from it.
-With `strip_seg`, an existing `_seg<n>` or `_seg<n>_seed<s>` tag is dropped first.
-"""
-function insert_tag(path::AbstractString, tag::AbstractString; strip_seg::Bool=false)
-    dir, file = dirname(path), basename(path)
-    i = findfirst(".jsonl", file)
-    stem, ext = i === nothing ? (file, "") : (file[1:first(i)-1], file[first(i):end])
-    strip_seg && (stem = replace(stem, r"_seg\d+(_seed\d+)?$" => ""))
-    return joinpath(dir, stem*tag*ext)
-end
-
-"""
-    segment_path(path, n, seed=nothing)
-
-Name of the `n`th segment of the chain `path` belongs to, with `_seed<seed>` added when
-a seed was chosen, so that restarts with different seeds do not collide. Without a new
-seed, the `_seed<s>` of `path` is kept, so each branch keeps its own names. An existing
-`_seg<m>` tag is
-replaced rather than appended to, so a chain of segments is named `<base>_seg2`,
-`<base>_seg3`, … rather than accreting suffixes.
-"""
-function segment_path(path::AbstractString, n::Integer, seed=nothing)
-    if seed === nothing
-        m = match(r"_seg\d+_seed(\d+)(?=\.jsonl|$)", basename(path))
-        m === nothing || (seed = m.captures[1])
-    end
-    tag = seed === nothing ? "_seg$(n)" : "_seg$(n)_seed$(seed)"
-    return insert_tag(path, tag; strip_seg=true)
-end
-
+# insert_tag and segment_path are in parameterUtils.jl.
 rewrite_target = nothing   # set in :rewrite mode: the file the finished copy replaces
 if args[:out_override] !== nothing
     output_file_path = args[:out_override]

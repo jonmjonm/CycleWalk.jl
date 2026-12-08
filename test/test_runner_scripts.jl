@@ -5,7 +5,8 @@
 # environment points back at this checkout. The copied configs themselves are shortened,
 # so that the extension, which reads the config recorded in the atlas, sees the same
 # settings as the run did. `examples/run_asmc_toml.jl` is run once, for the flags that
-# set where its annealing starts.
+# set where its annealing starts, and `examples/run_ais_toml.jl` and
+# `examples/run_ais_extend.jl` once each way an AIS atlas can be extended.
 
 using TOML
 
@@ -17,7 +18,9 @@ function copy_runner_examples(work)
     examples = joinpath(repo, "examples")
     for file in ("run_cyclewalk_toml.jl", "run_cyclewalk_extend.jl",
                  "runtimeParameters.jl", "parameterUtils.jl", "run_asmc_toml.jl",
+                 "run_ais_toml.jl", "run_ais_extend.jl", "aisUtils.jl",
                  joinpath("toml", "param_annealed_smc_grid.toml"),
+                 joinpath("toml", "param_ais_grid.toml"),
                  joinpath("data", "grid", "grid_graph_10_by_10.json"),
                  joinpath("toml", "param_ct.toml"),
                  joinpath("toml", "param_ct_bud.toml"),
@@ -91,6 +94,20 @@ function runs_cleanly(work, script, args; expect_failure=false)
     ok || expect_failure ||
         @info "$script failed" args output=join(last(readlines(log), 40), "\n")
     return ok
+end
+
+"""
+The sample numbers of the maps of an AIS atlas, and whether it says its weights are
+logarithmic.
+"""
+function atlas_samples(path)
+    AIO = CycleWalk.AtlasIO
+    io = AIO.smartOpen(path, "r")
+    atlas = AIO.openAtlas(io)
+    maps = AIO.nextMaps(atlas)
+    close(io)
+    return [parse(Int, chopprefix(m.name, "sample")) for m in maps],
+           get(atlas.atlasParam, "map weights", nothing) == "logarithmic"
 end
 
 """
@@ -210,6 +227,55 @@ else
                 @test !runs_cleanly(work, "run_cyclewalk_extend.jl",
                     extend(parent, "--change_target", "--mode", "append");
                     expect_failure=true)
+            end
+
+            @testset "AIS extension" begin
+                # 5 samples, annealed 20 steps each
+                shorten_config!(work, "param_ais_grid.toml",
+                                [("ais", "total_steps") => 100,
+                                 ("ais", "steps_per_annealing") => 20])
+                grid = joinpath(work, "output", "grid")
+                ais_atlases() = filter(f -> endswith(f, ".jsonl.gz"),
+                                       isdir(grid) ? readdir(grid) : String[])
+                @test runs_cleanly(work, "run_ais_toml.jl",
+                                   [joinpath("toml", "param_ais_grid.toml")])
+                parent = joinpath(grid, only(ais_atlases()))
+                @test atlas_samples(parent) == (collect(1:5), true)
+                @test isfile(CycleWalk.checkpoint_path(parent))
+                log_text() = read(joinpath(work, "script.log"), String)
+
+                # from the checkpoint, into a new segment, and on from that segment
+                @test runs_cleanly(work, "run_ais_extend.jl", [parent, "-n", "3"])
+                seg2 = joinpath(grid, only(setdiff(ais_atlases(), [basename(parent)])))
+                @test endswith(seg2, "_seg2.jsonl.gz")
+                @test atlas_samples(seg2) == ([6, 7, 8], true)
+                @test runs_cleanly(work, "run_ais_extend.jl", [seg2, "-n", "2"])
+                seg3 = replace(seg2, "_seg2" => "_seg3")
+                @test atlas_samples(seg3) == ([9, 10], true)
+                @test length(atlas_header(seg3)["chain.history"]) == 2
+
+                # what an extension refuses
+                refused(args...) = !runs_cleanly(work, "run_ais_extend.jl",
+                                                 [parent, "-n", "2", args...];
+                                                 expect_failure=true)
+                @test refused("--set", "ais.steps_per_annealing=40")
+                @test occursin("--change_schedule", log_text())
+                @test refused("--set", "measure.gamma=0.5")
+                @test occursin("would change what the run samples", log_text())
+                @test refused("--fresh")
+                @test occursin("needs a --burn_in", log_text())
+                @test atlas_samples(parent) == (collect(1:5), true)
+
+                # appended in place, with a longer schedule, then a fresh base chain
+                @test runs_cleanly(work, "run_ais_extend.jl",
+                    [parent, "-n", "2", "--mode", "append", "--change_schedule",
+                     "--set", "ais.steps_per_annealing=40"])
+                @test atlas_samples(parent) == (collect(1:7), true)
+                @test isfile(parent * ".lineage.json")
+                @test runs_cleanly(work, "run_ais_extend.jl",
+                    [parent, "-n", "2", "--mode", "rewrite", "--fresh", "-b", "50"])
+                @test atlas_samples(parent) == (collect(1:9), true)
+                @test atlas_header(parent)["chain.parameters"]["first_sample"] == 8
             end
 
             @testset "SMC start flags" begin

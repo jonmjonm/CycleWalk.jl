@@ -23,6 +23,7 @@ context = ["base_graph"]`, both of which this runner now supports too.
 - [`linear` and `path` tempering](#linear-and-path-tempering)
 - [The scaling ceiling: why `ntasks` has a limit](#the-scaling-ceiling-why-ntasks-has-a-limit)
 - [Output: log importance weights](#output-log-importance-weights)
+- [Adding samples: `run_ais_extend.jl`](#adding-samples-run_ais_extendjl)
 - [Error messages and what they mean](#error-messages-and-what-they-mean)
 
 ## Quick start
@@ -135,6 +136,13 @@ graph JSON ──▶ BaseGraph ──▶ Graph ──▶ base chain, at weight_s
 | `base_steps_per_sample` | Base-chain MH steps between retained samples (mixing budget for the base chain). |
 | `steps_per_annealing` | Annealing MH steps applied to each retained sample. |
 | `temper` | `"linear"` (default) or `"path"` — see below. |
+| `base_burn_in` | Base-chain MH steps before the first sample is taken (default `0`). Without them the first sample comes `base_steps_per_sample` steps after the starting plan, which must then already be typical of the base measure. |
+
+`[run] save_checkpoint = true` (or a `checkpoint_tag`, as for
+[`run_cyclewalk_toml.jl`](run_cyclewalk_toml.md#run--output-seeding-diagnostics))
+saves the base chain's final state beside the atlas, so that
+[`run_ais_extend.jl`](#adding-samples-run_ais_extendjl) can add samples from the same
+base chain.
 
 `[run]` carries `ntasks` (default `Threads.nthreads()`, concurrent annealing tasks) and
 `blas_threads`. Whenever `ntasks > 1`, `run_annealed_importance_sampling!`
@@ -202,6 +210,58 @@ is far from the base and most weight sits on a few samples; consider more anneal
 steps or a `path` schedule tuned to spend more time where the weight variance is
 highest.
 
+## Adding samples: `run_ais_extend.jl`
+
+The atlas holds the annealed copies, not the base chain they were taken from, so it
+cannot be extended from its own maps. Save a checkpoint of the base chain at the end of
+the run, and extend from it:
+
+```bash
+# in [run]: save_checkpoint = true
+julia -t 4 run_ais_toml.jl toml/param_ais_ct.toml
+julia -t 4 run_ais_extend.jl output/ct/<atlas>.jsonl.gz --add_samples 500
+```
+
+The checkpoint (`<atlas>.checkpoint.json`, or `<atlas>.<tag>.checkpoint.json` with
+`--tag <tag>`) holds the base chain's plan, spanning forest and random-number state,
+and the config the run used. The extension rebuilds the run from that config and
+continues the base chain, so its samples are the ones a longer run would have drawn.
+They are numbered on from the parent's: `sample<N+1>`, `sample<N+2>`, ….
+
+**Why the weights combine.** Every AIS weight has expectation `Z_target/Z_base`
+whatever the annealing schedule, so long as the base and the target are the same. The
+new samples' weights are on the parent's scale, and the log total and log mean weight
+AtlasUtilities reports cover all the samples together. So the extension refuses any
+`--set` that changes the measure, the graph or the plans. A different annealing length
+is sound too, but must be asked for:
+
+```bash
+julia -t 4 run_ais_extend.jl <atlas> -n 500 --change_schedule --set ais.steps_per_annealing=4000
+```
+
+`--set run.<key>=<value>` (`ntasks`, for one) and `--set ais.base_steps_per_sample=<n>`
+are free.
+
+**Without a checkpoint**, or with `--fresh`, a new base chain starts from a fresh
+plan. It must burn in first: `--burn_in <steps>` is then required. With a checkpoint,
+`--burn_in` is optional extra base-chain steps.
+
+**Where the new maps go** (`--mode`, as for
+[`run_cyclewalk_extend.jl`](run_cyclewalk_toml.md#extending-a-finished-run)):
+
+| Mode | Result |
+|---|---|
+| `segment` (default) | A new file `<atlas>_seg<n>.jsonl[.gz]` beside the parent. |
+| `rewrite` | A new copy of the whole atlas, parent maps and new ones, under a header recording the whole lineage. It replaces the parent when complete. |
+| `append` | The new maps are appended to the parent file. Its header cannot be rewritten, so the lineage and the config as run go in a `<atlas>.lineage.json` sidecar, which later extensions read. |
+
+Each new header records `"segment"`, `"extends_atlas"`, `"sample_range"`,
+`"fresh_base_chain"`, `"schedule_changed"` and a `"chain.history"` back to the first
+run; `chain.parameters` records `first_sample` and `base_burn_in`. When the config asks
+for a checkpoint, or `--save_tag <tag>` is given, a new one is saved beside the atlas
+the new maps went to. Extending the same checkpoint twice starts two base chains from
+one state: give the second `--new_seed` (or `--seed <n>`) and a `--burn_in`.
+
 ## Error messages and what they mean
 
 - `ais.temper must be "linear" or "path", got "..."` — typo'd or unsupported mode name.
@@ -217,3 +277,10 @@ highest.
 - `<path> already exists, and this run would truncate it. Pass --overwrite ...` — an
   Atlas of that name already exists; pass `--overwrite`, or change `thread_id` /
   `atlasNameBase` / the measure parameters so the run gets a new name.
+- `run_ais_extend.jl`: `... has no checkpoint (...), so this extension starts a new
+  base chain, which needs a --burn_in` — save checkpoints with `[run] save_checkpoint`,
+  or give the fresh base chain a burn-in.
+- `run_ais_extend.jl`: `--set <key> would change what the run samples` — the new
+  weights would not be on the parent's scale; start a new run instead.
+- `run_ais_extend.jl`: `... pass --change_schedule to change the schedule` — the
+  annealing length differs from the parent's; confirm it with `--change_schedule`.

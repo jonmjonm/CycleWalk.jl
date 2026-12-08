@@ -129,7 +129,7 @@ end
                                       steps_per_annealing, rng;
                                       path=nothing, writer=nothing,
                                       run_diagnostics=RunDiagnostics(),
-                                      ntasks=1)
+                                      ntasks=1, first_sample=1, base_burn_in=0)
 
 Run annealed importance sampling (AIS) and return the vector of log importance
 weights, one per annealing run.
@@ -144,7 +144,15 @@ Metropolis–Hastings steps between samples; each sample is then deep-copied and
 annealed toward the target for `steps_per_annealing` steps while
 [`track_weight_and_configure_measure!`](@ref) accumulates its log weight. The base
 chain takes `total_steps` steps in all, so `total_steps ÷ base_steps_per_sample`
-annealing runs are performed.
+annealing runs are performed, after `base_burn_in` base-chain steps that produce no
+sample (without them the first sample is taken `base_steps_per_sample` steps after
+`partition`'s starting plan, which must then already be typical of the base measure).
+
+The base chain runs in place: on return, `partition` and `rng` hold its final state,
+which [`save_checkpoint`](@ref) can store so that a later run continues the same base
+chain (see `examples/run_ais_extend.jl`). `first_sample` numbers the samples: they are
+`"sample<first_sample>"`, `"sample<first_sample + 1>"`, …, so an extension's samples
+continue the parent's numbering.
 
 Annealing runs execute on `ntasks` concurrent tasks (use `julia -t N` to give
 them threads). Each run gets an independent RNG seeded from a draw made
@@ -162,7 +170,7 @@ independent of how many threads are available. With `base_steps_per_sample=200` 
 `base_steps_per_sample` (cheaper, but more correlated base samples) to lift it.
 
 If a `writer` is supplied — construct it with
-`weight_type=Float64` — sample `i` is written as map `"sample<i>"` with its log
+`weight_type=Float64` — sample `i` is written as map `"sample<first_sample + i - 1>"` with its log
 importance weight as the map's weight, and maps land on disk in sample order
 regardless of which task finishes first.
 """
@@ -179,8 +187,12 @@ function run_annealed_importance_sampling!(
     run_diagnostics::RunDiagnostics=RunDiagnostics(),
     ntasks::Int=1,
     seed=nothing,
+    first_sample::Int=1,
+    base_burn_in::Int=0,
 )::Vector{Float64} where T <: Real
     @assert ntasks >= 1
+    first_sample >= 1 || throw(ArgumentError("first_sample must be ≥ 1, got $first_sample"))
+    base_burn_in >= 0 || throw(ArgumentError("base_burn_in must be ≥ 0, got $base_burn_in"))
 
     scores, target_w = measure_scores_and_targets(measure)
     K = length(scores)
@@ -192,7 +204,8 @@ function run_annealed_importance_sampling!(
         stamp_run_metadata!(writer,
             annealed_importance_sampling_run_metadata(
                 measure, total_steps, base_steps_per_sample, steps_per_annealing;
-                seed=seed, path=path, proposal=proposal, ntasks=ntasks))
+                seed=seed, path=path, proposal=proposal, ntasks=ntasks,
+                first_sample=first_sample, base_burn_in=base_burn_in))
     end
 
     # The spanning-forest energy takes a log-determinant per district, which calls
@@ -246,7 +259,7 @@ function run_annealed_importance_sampling!(
             log_weights[idx] = log_weight
             if writer !== nothing
                 out_map = build_output_map(writer, sample,
-                                           "sample"*string(idx),
+                                           "sample"*string(first_sample + idx - 1),
                                            log_weight, diagnostics;
                                            extra_data=path_buffers)
                 put!(map_channel, (idx, out_map))
@@ -255,6 +268,9 @@ function run_annealed_importance_sampling!(
     foreach(t -> bind(work_channel, t), workers)
 
     try
+        # base-chain burn-in: steps at the base measure that produce no sample
+        base_burn_in > 0 &&
+            run_metropolis_hastings!(partition, proposal, base_measure, base_burn_in, rng)
         for ii = 1:outer_steps
             run_metropolis_hastings!(partition, proposal, base_measure,
                                      base_steps_per_sample, rng)
