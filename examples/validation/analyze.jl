@@ -61,15 +61,18 @@ end
 
 # ---------------------------------------------------------------------------
 # read an Atlas -> (K x N sorted-score matrix, weights, per-plan canonical states)
-# is_ais: map weights are LOG importance weights and must be exponentiated.
+# The map weights are LOG importance weights, to be exponentiated, when the atlas
+# says so ("map weights" = "logarithmic", which AIS and annealed SMC write), or when
+# `log_weights` is true (for atlases written before that parameter existed).
 # ---------------------------------------------------------------------------
-function read_case(path, is_ais)
+function read_case(path; log_weights::Bool=false)
     isfile(path) || error("missing $path -- run run_case.jl for this case/mode first")
     io = AIO.smartOpen(path, "r")
     atlas = AIO.openAtlas(io)
     maps = AIO.nextMaps(atlas)
     close(io)
     isempty(maps) && error("no maps in $path")
+    is_log = log_weights || get(atlas.atlasParam, "map weights", nothing) == "logarithmic"
 
     K = length(maps[1].data["get_isoperimetric_scores"])
     N = length(maps)
@@ -82,7 +85,7 @@ function read_case(path, is_ais)
         states[i] = isempty(m.districting) ? nothing : canonical_state(m.districting)
     end
 
-    if is_ais
+    if is_log
         lw = Float64[m.weight for m in maps]
         w = exp.(lw .- maximum(lw))     # unnormalized importance weights
     else
@@ -123,8 +126,9 @@ end
 # ---------------------------------------------------------------------------
 # report
 # ---------------------------------------------------------------------------
-ais_ranks, ais_w, ais_states = read_case(ais_path, true)
-cw_ranks,  cw_w,  cw_states  = read_case(cw_path,  false)
+# log_weights=true also reads AIS atlases written before they carried "map weights"
+ais_ranks, ais_w, ais_states = read_case(ais_path; log_weights=true)
+cw_ranks,  cw_w,  cw_states  = read_case(cw_path)
 K = size(ais_ranks, 1)
 @assert size(cw_ranks, 1) == K "district counts differ between runs"
 

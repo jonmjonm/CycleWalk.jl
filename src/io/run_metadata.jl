@@ -15,6 +15,14 @@
 # =============================================================================
 
 """
+The atlas parameter that says how the maps' weights are recorded. The annealed samplers
+(annealed importance sampling and annealed SMC) set it to `"logarithmic"`: each map's
+weight is the natural log of its importance weight. Without it, weights are plain
+(linear) weights, as in every other run, where each map weighs 1. AtlasUtilities reads it.
+"""
+const MAP_WEIGHTS_KEY = "map weights"
+
+"""
     describe_proposal(proposal) -> Any
 
 Human-readable description of a `run_*!` proposal argument: the proposal's registered
@@ -165,6 +173,7 @@ function annealed_importance_sampling_run_metadata(
     return Dict{String, Any}(
         "chain.run"        => "annealed importance sampling CycleWalk",
         "chain.parameters" => params,
+        MAP_WEIGHTS_KEY    => "logarithmic",
     )
 end
 
@@ -197,7 +206,8 @@ schedule (fixed grid / adaptive tempering, with its resampling rule), the anneal
 endpoints (`weights_at(path, 0)` and `weights_at(path, 1)`, labelled by score), the
 walker count, rejuvenation/init lengths, and any post-anneal amplification settings are
 all recorded. `path` mirrors the driver's default (`linear_path` from the target weights
-when `nothing`).
+when `nothing`). `run_annealed_smc!` adds the run's final `logZ`, its estimate of
+`log(Z_target/Z_base)`, as `"chain.logZ"` before stamping.
 """
 function annealed_smc_run_metadata(
     measure::Measure,
@@ -237,6 +247,7 @@ function annealed_smc_run_metadata(
     return Dict{String, Any}(
         "chain.run"        => "annealed sequential monte carlo CycleWalk",
         "chain.parameters" => params,
+        MAP_WEIGHTS_KEY    => "logarithmic",
     )
 end
 
