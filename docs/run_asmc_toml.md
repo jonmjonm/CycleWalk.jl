@@ -211,6 +211,17 @@ The filename tag encodes `particles`, `blocks`, `rejuv`, thread count, `temper` 
 parameter actually referenced — so two runs differing in any of these never collide, and
 a run that would overwrite an existing Atlas stops unless you pass `--overwrite`.
 
+Each map's weight is its particle's log importance weight, and the Atlas header says so
+with the parameter `"map weights": "logarithmic"`, which AtlasUtilities' `mapatlas`
+commands read.
+
+The Atlas header also records the run's estimate of `log(Z_target/Z_base)`, the `logZ` the
+script prints at the end, as the top-level parameter `"chain.logZ"`. The header is
+written when annealing finishes, just before the first map, so a run that stops
+partway leaves no header. Use this value rather than anything computed from the map
+weights. Each map's weight is its particle's log weight since the last resampling (0
+after a final one), so their mean does not estimate `logZ`.
+
 ## Overriding on the command line
 
 ```bash

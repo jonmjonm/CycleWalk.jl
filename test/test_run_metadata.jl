@@ -52,6 +52,7 @@
 
             ap = read_atlas_param(path)
             @test ap["chain.run"] == "standard metropolized CycleWalk"
+            @test !haskey(ap, "map weights")            # plain weights: no parameter
             params = ap["chain.parameters"]
             @test params["function"] == "run_metropolis_hastings!"
             @test params["steps"] == 200
@@ -150,6 +151,7 @@
 
             ap = read_atlas_param(path)
             @test ap["chain.run"] == "annealed importance sampling CycleWalk"
+            @test ap["map weights"] == "logarithmic"
             params = ap["chain.parameters"]
             @test params["function"] == "run_annealed_importance_sampling!"
             @test params["n_samples"] == 2      # total_steps ÷ base_steps_per_sample
@@ -168,13 +170,16 @@
             m = make_measure()
             sched = FixedSchedule(range(0.0, 1.0; length=6); ess_frac=0.5)
             w = Writer(m, constraints, p, path; weight_type=Float64)
-            run_annealed_smc!(p, proposal, m, sched, 8, 5,
-                              PCG.PCGStateOneseq(UInt64, 3);
-                              init_steps=5, writer=w, seed=777)
+            _, logZ, _ = run_annealed_smc!(p, proposal, m, sched, 8, 5,
+                                           PCG.PCGStateOneseq(UInt64, 3);
+                                           init_steps=5, writer=w, seed=777)
             close_writer(w)
 
             ap = read_atlas_param(path)
             @test ap["chain.run"] == "annealed sequential monte carlo CycleWalk"
+            @test ap["map weights"] == "logarithmic"
+            # the final logZ, stamped once annealing ended, before the maps
+            @test ap["chain.logZ"] == logZ && isfinite(logZ)
             params = ap["chain.parameters"]
             @test params["function"] == "run_annealed_smc!"
             @test params["n_particles"] == 8

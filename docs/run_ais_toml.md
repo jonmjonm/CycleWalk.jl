@@ -185,7 +185,10 @@ of the output file; see the
 [`[run]` reference](run_cyclewalk_toml.md#run--output-seeding-diagnostics).
 
 Each sample's map carries its log importance weight as the map's weight (`Writer`
-constructed with `weight_type=Float64`). The script prints, on completion:
+constructed with `weight_type=Float64`), and the Atlas header says so with the parameter
+`"map weights": "logarithmic"`, which AtlasUtilities' `mapatlas` commands read. The log of the
+mean weight (the "log mean weight" of `mapatlas summarize-map-data`) estimates
+`log(Z_target/Z_base)`. The script prints, on completion:
 
 ```
 collected <N> samples

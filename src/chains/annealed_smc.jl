@@ -322,6 +322,10 @@ particle (the annealing-final state), the original behavior.
 resample to EQUAL weights at t=1 before amplifying, so no heavy particle dominates its
 whole collected chain and every emitted sample is unweighted. `logZ` is finalized
 first, so this resample does not affect it. Set `false` to keep the importance weights.
+
+With a `writer`, the run's metadata ([`annealed_smc_run_metadata`](@ref)) is stamped on
+the atlas header once annealing ends, just before the first particle is written, with
+the final `logZ` added as `"chain.logZ"`. A run that stops before then writes no header.
 """
 function run_annealed_smc!(
     partition::LinkCutPartition,
@@ -363,15 +367,15 @@ function run_annealed_smc!(
     path isa Function && (path = LinearPath{K}(path))   # bare t↦NTuple ⇒ linear
     work_measure = deepcopy(measure)
 
-    # Stamp this run's metadata onto the atlas header before any particle is written.
-    if writer !== nothing
-        stamp_run_metadata!(writer,
-            annealed_smc_run_metadata(measure, schedule, n_particles, rejuv_steps;
-                                      seed=seed, path=path, proposal=proposal,
-                                      init_steps=init_steps, collect_steps=collect_steps,
-                                      collect_every=collect_every,
-                                      resample_before_collect=resample_before_collect))
-    end
+    # This run's metadata for the atlas header. It is stamped once annealing ends, still
+    # before any particle is written, so that it can carry the final `logZ` (as
+    # "chain.logZ"); the settings are captured now, before the run changes anything.
+    run_metadata = writer === nothing ? nothing :
+        annealed_smc_run_metadata(measure, schedule, n_particles, rejuv_steps;
+                                  seed=seed, path=path, proposal=proposal,
+                                  init_steps=init_steps, collect_steps=collect_steps,
+                                  collect_every=collect_every,
+                                  resample_before_collect=resample_before_collect)
 
     # per-particle diagnostics: run_metropolis_hastings! mutates its diagnostics,
     # so threaded rejuvenation needs one object per particle (no shared state)
@@ -435,12 +439,14 @@ function run_annealed_smc!(
 
     # ---- writer: final particles, optionally amplified as target-chains -----
     # Each particle at t=1 is a target sample; write its state with the LOG
-    # importance weight `logW` as the map weight (AIS convention, so analyze.jl's
-    # is_ais reader exponentiates it; after a final resample logW=0 ⇒ equal weight).
+    # importance weight `logW` as the map weight (as AIS does; the header says so with
+    # "map weights" = "logarithmic"; after a final resample logW=0 ⇒ equal weight).
     # Build the writer with weight_type=Float64 + push_writer! the observables
     # analyze.jl reads. With collect_steps>0, keep sampling at the target and emit
     # every particle each collect_every steps (option-1 amplification). Serial write.
     if writer !== nothing
+        run_metadata["chain.logZ"] = logZ
+        stamp_run_metadata!(writer, run_metadata)
         write_particles = (suffix) -> for i in 1:n_particles
             add_map(writer,
                     build_output_map(writer, particles[i].state,
