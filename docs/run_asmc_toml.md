@@ -223,6 +223,11 @@ Flags: `--schedule`, `--temper`, `--particles`, `--blocks`, `--rejuv`, `--init-s
 `--ess-target`, `--gamma`, `--iso-weight`, `--gamma-start`, `--iso-start`, `--seed`,
 `--overwrite`. CLI flags win over the TOML file.
 
+`--gamma-start` and `--iso-start` set the `weight_start` of the spanning-forest and
+isoperimetric energies. They apply to `temper = "linear"`; the run stops if the measure
+lacks that energy, or under `temper = "path"`, unless a config expression names
+`gamma_start` or `iso_start` itself.
+
 ## Error messages and what they mean
 
 - `smc.temper must be "linear" or "path", got "..."` — typo'd or unsupported mode name.

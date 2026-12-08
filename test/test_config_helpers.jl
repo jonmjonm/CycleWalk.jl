@@ -159,6 +159,29 @@ include(joinpath(dirname(@__DIR__), "examples", "parameterUtils.jl"))
     end
 end
 
+@testset "annealing start flags of the SMC runner" begin
+    forests, iso = "get_log_spanning_forests", "get_isoperimetric_score"
+    specs() = [EnergySpec(forests; weight="gamma"),
+               EnergySpec(iso; weight=0.3, weight_path="0.3*t")]
+    apply!(s, value, temper="linear"; energy=forests) =
+        apply_start_flag!(s, energy, "gamma_start", value, temper; flag="--gamma-start")
+
+    s = apply!(specs(), 0.5)
+    @test energy_weight_start(s, forests, Dict()) == 0.5
+    @test s[1].weight == "gamma"
+    # a linear run does not read weight_path, so the start replaces it
+    s = apply!(specs(), 0.1; energy=iso)
+    @test (s[2].weight_start, s[2].weight_path) == (0.1, nothing)
+    # no flag: nothing changes, under either temper
+    @test apply!(specs(), nothing, "path")[1].weight_start === nothing
+    # a flag that could have no effect is an error
+    @test_throws ArgumentError apply!(specs(), 0.5, "path")
+    @test_throws ArgumentError apply!(specs()[2:2], 0.5)
+    # a config that names the parameter already reads it from [measure]
+    named = [EnergySpec(forests; weight="gamma", weight_start="2*gamma_start")]
+    @test apply!(named, 0.5)[1].weight_start == "2*gamma_start"
+end
+
 @testset "walk, edge weight and graph settings of the TOML runners" begin
     cycle = Dict{String, Any}(
         "mcmc" => Dict{String, Any}("cycle_walk_steps" => 100,
