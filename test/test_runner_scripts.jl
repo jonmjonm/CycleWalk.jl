@@ -4,18 +4,21 @@
 # directory they run from, so they run in a temporary copy of `examples/` whose
 # environment points back at this checkout. The copied configs themselves are shortened,
 # so that the extension, which reads the config recorded in the atlas, sees the same
-# settings as the run did.
+# settings as the run did. `examples/run_asmc_toml.jl` is run once, for the flags that
+# set where its annealing starts.
 
 using TOML
 
 """
-Copy what the two runner scripts need from `examples/` into `work`.
+Copy what the runner scripts need from `examples/` into `work`.
 """
 function copy_runner_examples(work)
     repo = dirname(testdir)
     examples = joinpath(repo, "examples")
     for file in ("run_cyclewalk_toml.jl", "run_cyclewalk_extend.jl",
-                 "runtimeParameters.jl", "parameterUtils.jl",
+                 "runtimeParameters.jl", "parameterUtils.jl", "run_asmc_toml.jl",
+                 joinpath("toml", "param_annealed_smc_grid.toml"),
+                 joinpath("data", "grid", "grid_graph_10_by_10.json"),
                  joinpath("toml", "param_ct.toml"),
                  joinpath("toml", "param_ct_bud.toml"),
                  joinpath("toml", "param_ct_cycle_bud.toml"),
@@ -207,6 +210,23 @@ else
                 @test !runs_cleanly(work, "run_cyclewalk_extend.jl",
                     extend(parent, "--change_target", "--mode", "append");
                     expect_failure=true)
+            end
+
+            @testset "SMC start flags" begin
+                args = [joinpath("toml", "param_annealed_smc_grid.toml"),
+                        "--particles", "4", "--blocks", "2", "--rejuv", "5",
+                        "--init-steps", "5", "--collect-steps", "0",
+                        "--gamma-start", "0.5", "--iso-start", "0.2"]
+                @test runs_cleanly(work, "run_asmc_toml.jl", args)
+                @test occursin("base γ=0.5 iso=0.2",
+                               read(joinpath(work, "script.log"), String))
+                written = readdir(joinpath(work, "output", "validation"))
+                @test occursin("_gammastart0.5_isostart0.2", only(written))
+                @test !runs_cleanly(work, "run_asmc_toml.jl",
+                                    vcat(args, "--temper", "path");
+                                    expect_failure=true)
+                @test occursin("--gamma-start applies to temper",
+                               read(joinpath(work, "script.log"), String))
             end
         end
     end

@@ -517,6 +517,34 @@ function parameter_tag(specs, parameters::AbstractDict;
 end
 
 """
+    apply_start_flag!(specs, energy, parameter, value, temper; flag) -> specs
+
+Apply a command-line starting weight, such as `--gamma-start`, to the annealing run
+described by `specs`. A config whose own expressions name `parameter` (e.g.
+`weight_start = "gamma_start"`) already reads the value from `[measure]`, and is left
+alone. Otherwise the value becomes the `weight_start` of the energy called `energy`.
+`value === nothing` means the flag was not given.
+
+Throws if the flag could have no effect: the measure has no such energy, or `temper` is
+`"path"`, where each energy's `weight_path` sets where it starts.
+"""
+function apply_start_flag!(specs, energy::AbstractString, parameter::AbstractString,
+                           value, temper::AbstractString; flag::AbstractString)
+    (value === nothing || parameter in referenced_parameters(specs)) && return specs
+    temper == "linear" ||
+        throw(ArgumentError("$flag applies to temper = \"linear\"; with " *
+                            "temper = \"$temper\", set the start in weight_path"))
+    i = findfirst(spec -> spec.name == energy, specs)
+    i === nothing &&
+        throw(ArgumentError("$flag was given, but the measure has no \"$energy\" energy"))
+    old = specs[i]
+    # weight_path is dropped: a linear run does not read it, and a spec cannot have both
+    specs[i] = EnergySpec(old.name; weight=old.weight, weight_start=value, args=old.args,
+                          kwargs=old.kwargs, context=old.context, desc=old.desc)
+    return specs
+end
+
+"""
     ensure_writable(path, io_mode; overwrite=false)
 
 Stop a run that would truncate an Atlas that is already there. Naming a run's
