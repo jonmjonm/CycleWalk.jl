@@ -11,6 +11,10 @@
 # PT-specific despite the doc's name). Annealing runs execute on `ntasks` concurrent
 # tasks — start Julia with threads (-t). See run_ais_ct.jl for the same run
 # expressed directly in Julia, and run_cyclewalk_toml.jl for the serial TOML runner.
+#
+# [ais] base_burn_in (default 0) runs the base chain that many steps before the first
+# sample is taken. [run] save_checkpoint / checkpoint_tag save the base chain's final
+# state, so that run_ais_extend.jl can add samples drawn from the same base chain.
 
 import Pkg
 Pkg.activate(".")
@@ -22,6 +26,7 @@ using TOML, UnPack
 using LinearAlgebra
 
 include("parameterUtils.jl") # parameter_tag / ensure_writable / take_flag!
+include("aisUtils.jl")       # ais_settings / build_ais_run / ais_writer
 
 # ---------------------------------------------------------------------------
 # parse config
@@ -30,157 +35,65 @@ overwrite_output = take_flag!(ARGS, "--overwrite")
 length(ARGS) >= 1 ||
     error("usage: julia -t N run_ais_toml.jl <config.toml> [--overwrite]")
 params = TOML.parsefile(ARGS[1])
-
-# [plans]
-@unpack num_dists, pop_dev, pop_col, geo_units, node_data = params["plans"]
-@unpack map_directory, map_file = params["plans"]
-area_col           = get(params["plans"], "area_col", nothing)
-node_border_col    = get(params["plans"], "node_border_col", nothing)
-edge_perimeter_col = get(params["plans"], "edge_perimeter_col", nothing)
-num_dists = Int(num_dists)
-
-# [measure] — each energy's `weight` is its ANNEALING TARGET (t=1) and its
-# `weight_start` the BASE measure the base chain samples (t=0); the base chain must be
-# able to mix under the base. A start of 0 recovers the spanning-forest base. The older
-# gamma/iso_weight + gamma_start/iso_start form is read as the same thing (see
-# `energy_specs`), so existing configs are unaffected.
-haskey(params, "measure") || (params["measure"] = Dict{String, Any}())
-haskey(params["measure"], "measure_scores") ||
-    haskey(params["measure"], "energy") ||
-    (params["measure"]["measure_scores"] = ["get_log_spanning_forests",
-                                            "get_isoperimetric_score"])
-measure_specs  = energy_specs(params["measure"])
-measure_params = measure_parameters(params["measure"])
-# gamma is the weight in front of the log spanning-forest energy and iso_weight the
-# one in front of the Polsby-Popper score, wherever the config put them; these tag the
-# atlas name, so they are read off the measure rather than out of a config key.
-gamma       = energy_weight(measure_specs, "get_log_spanning_forests", measure_params)
-iso_weight  = energy_weight(measure_specs, "get_isoperimetric_score",  measure_params)
-gamma_start = energy_weight_start(measure_specs, "get_log_spanning_forests",
-                                  measure_params)
-iso_start   = energy_weight_start(measure_specs, "get_isoperimetric_score",
-                                  measure_params)
-
-# [ais]
-@unpack total_steps, base_steps_per_sample, steps_per_annealing = params["ais"]
-temper_kind = get(params["ais"], "temper", "linear")
-temper_kind in ("linear", "path") ||
-    error("ais.temper must be \"linear\" or \"path\", got \"$temper_kind\"")
-total_steps           = Int(total_steps)
-base_steps_per_sample = Int(base_steps_per_sample)
-steps_per_annealing   = Int(steps_per_annealing)
-
-# [run]
-@unpack atlasNameBase, outputDirectory = params["run"]
-two_cycle_walk_frac = get(params["run"], "two_cycle_walk_frac", 0.1)
-thread_id           = Int(get(params["run"], "thread_id", 1))
-rng_seed_base       = get(params["run"], "rng_seed_base", 454190)
-ntasks              = Int(get(params["run"], "ntasks", Threads.nthreads()))
-blas_threads        = Int(get(params["run"], "blas_threads", 0))
-output_districting  = get(params["run"], "output_districting", true)
-io_mode             = get(params["run"], "io_mode", "w")
-description         = get(params["run"], "description", "")
-atlas_format_version = get(params["run"], "atlas_format_version", 1)
-compress            = "compress" in keys(params["run"]) ? "."*params["run"]["compress"] : ""
-writer_stats        = get(params["run"], "writer_stats", ["get_isoperimetric_scores"])
-
-@assert 0 ≤ two_cycle_walk_frac ≤ 1
-@assert ntasks ≥ 1
+s = ais_settings(params)
 
 # AIS auto-pins BLAS to 1 thread for ntasks>1 (the per-district log-det is small and
 # each task otherwise spawns its own BLAS pool). blas_threads is an optional override.
-blas_threads > 0 && BLAS.set_num_threads(blas_threads)
+s.blas_threads > 0 && BLAS.set_num_threads(s.blas_threads)
+
+output_file_path = ais_atlas_path(s)
+mkpath(dirname(output_file_path))
+ensure_writable(output_file_path, s.io_mode; overwrite=overwrite_output)
+# named here so that a bad tag stops the run before it starts
+checkpoint_file = s.save_checkpoint ?
+    checkpoint_path(output_file_path; tag=s.checkpoint_tag) : nothing
 
 # ---------------------------------------------------------------------------
-# build graph / partition / proposal
+# build graph / partition / proposal / measure / path
 # ---------------------------------------------------------------------------
-node_data = Set(node_data)
-pctGraphPath = joinpath(map_directory..., map_file)
-isfile(pctGraphPath) || error("map file not found: $pctGraphPath")
-base_graph = BaseGraph(pctGraphPath, pop_col, inc_node_data=node_data,
-                       area_col=area_col, node_border_col=node_border_col,
-                       edge_perimeter_col=edge_perimeter_col)
-# [plans.derive]: named columns computed from existing ones — see
-# docs/run_cyclewalk_toml.md. Must run before `Graph` below, since geo_units/pop_col
-# can name a derived column, and by the time anything looks a column up it has to
-# already exist.
-haskey(params["plans"], "derive") &&
-    derive_node_columns!(base_graph, params["plans"]["derive"])
-graph = Graph(base_graph, geo_units[1])
-
-constraints = initialize_constraints()
-add_constraint!(constraints, PopulationConstraint(graph, num_dists, pop_dev))
-
-rng = PCG.PCGStateOneseq(UInt64, rng_seed_base + 15123*thread_id)
-partition = LinkCutPartition(graph, constraints, num_dists; rng=rng, verbose=true)
-
-cycle_walk    = build_two_tree_cycle_walk(constraints)
-internal_walk = build_one_tree_cycle_walk(constraints)
-proposal = [(two_cycle_walk_frac, cycle_walk),
-            (1.0 - two_cycle_walk_frac, internal_walk)]
-
-# ---------------------------------------------------------------------------
-# target measure + tempering path
-# ---------------------------------------------------------------------------
-context = (graph=graph, base_graph=base_graph, num_dists=num_dists, pop_col=pop_col)
-if temper_kind == "linear"
-    measure, ramp = build_annealed_measure(measure_specs, measure_params; context=context)
-    scores, target_w = annealed_smc_scores_and_targets(measure)
-    K = length(scores)
-    base_w = ntuple(k -> ramp[scores[k]][1], K)
-    path = LinearPath{K}(t -> ntuple(k -> base_w[k] + t * (target_w[k] - base_w[k]), K))
-else # "path"
-    measure, path = build_path_measure(measure_specs, measure_params; context=context)
-end
+ais_run = build_ais_run(s)
+rng_seed = ais_seed(s)
+rng = PCG.PCGStateOneseq(UInt64, rng_seed)
+partition = LinkCutPartition(ais_run.graph, ais_run.constraints, s.num_dists; rng=rng,
+                             verbose=true)
 
 # ---------------------------------------------------------------------------
 # writer (weight_type=Float64 so maps carry log importance weights)
 # ---------------------------------------------------------------------------
-atlasName  = atlasNameBase * "_thread" * string(thread_id)
-atlasName *= "_ais_2cf" * string(two_cycle_walk_frac)
-temper_kind == "path" && (atlasName *= "_path")   # "linear" is the default; unflagged
-gamma       > 0 && (atlasName *= "_gamma" * string(gamma))
-iso_weight  > 0 && (atlasName *= "_iso" * string(iso_weight))
-gamma_start > 0 && (atlasName *= "_gammastart" * string(gamma_start))
-iso_start   > 0 && (atlasName *= "_isostart" * string(iso_start))
-# …and every other parameter the measure reads, so a sweep over one of them does not
-# write every point to a single path
-atlasName *= parameter_tag(measure_specs, measure_params)
-atlasName *= ".jsonl" * compress
-output_file_path = joinpath(outputDirectory..., atlasName)
-mkpath(dirname(output_file_path))
-ensure_writable(output_file_path, io_mode; overwrite=overwrite_output)
-
-ad_param = Dict{String, Any}("popdev" => pop_dev)
-writer = Writer(measure, constraints, partition, output_file_path;
-                additional_parameters=ad_param, weight_type=Float64,
-                output_districting=output_districting,
-                io_mode=io_mode, description=description,
-                config_file=ARGS[1],
-                atlas_format_version=atlas_format_version)
-for stat in writer_stats
-    push_writer!(writer, getfield(CycleWalk, Symbol(stat)))
-end
+ad_param = Dict{String, Any}("popdev" => s.pop_dev, "segment" => 1)
+writer = ais_writer(s, ais_run, partition, output_file_path;
+                    config_file=ARGS[1], ad_param=ad_param)
 
 # ---------------------------------------------------------------------------
 # run
 # ---------------------------------------------------------------------------
-println("running AIS (temper=$temper_kind) on ", ntasks, " task(s); outputting here: ",
-        output_file_path)
+println("running AIS (temper=$(s.temper_kind)) on ", s.ntasks,
+        " task(s); outputting here: ", output_file_path)
 log_weights = run_annealed_importance_sampling!(
-    partition, proposal, measure, total_steps,
-    base_steps_per_sample, steps_per_annealing, rng;
-    path=path, writer=writer, ntasks=ntasks,
-    seed=rng_seed_base + 15123 * thread_id)
+    partition, ais_run.proposal, ais_run.measure, s.total_steps,
+    s.base_steps_per_sample, s.steps_per_annealing, rng;
+    path=ais_run.path, writer=writer, ntasks=s.ntasks, seed=rng_seed,
+    base_burn_in=s.base_burn_in)
 close_writer(writer)
+print_log_weight_summary(log_weights)
 
-# summarize log importance weights (stable: subtract the max before exponentiating)
-println("collected ", length(log_weights), " samples")
-if !isempty(log_weights)
-    max_lw = maximum(log_weights)
-    w = exp.(log_weights .- max_lw)
-    ess = sum(w)^2 / sum(w .^ 2)
-    println("log weights: min=", round(minimum(log_weights), digits=3),
-            " max=", round(max_lw, digits=3))
-    println("effective sample size: ", round(ess, digits=2), " of ", length(log_weights))
+# The base chain ran in place on `partition` and `rng`: they now hold its final state.
+if checkpoint_file !== nothing
+    n = length(log_weights)
+    save_checkpoint(checkpoint_file, partition, rng;
+                    step=s.base_burn_in + s.total_steps, proposal=ais_run.proposal,
+                    graph_file=s.pctGraphPath,
+                    config=sprint(TOML.print, params),
+                    metadata=Dict{String, Any}(
+                        "sampler"              => AIS_CHECKPOINT_SAMPLER,
+                        "atlas"                => basename(output_file_path),
+                        "atlas_date"           => writer.atlas.date,
+                        "atlas_format_version" => s.atlas_format_version,
+                        "segment"              => 1,
+                        "rng_seed"             => rng_seed,
+                        "samples"              => n,
+                        "last_sample"          => n,
+                        "steps_per_annealing"  => s.steps_per_annealing,
+                        "chain.history"        => Any[]))
+    println("Checkpoint of the base chain written to $checkpoint_file")
 end

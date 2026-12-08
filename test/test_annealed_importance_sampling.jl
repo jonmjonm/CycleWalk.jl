@@ -144,7 +144,81 @@ using Test
         end
     end
 
-    @testset "multi-step annealing runs and returns finite weights" begin
+    @testset "continuing the base chain: first_sample, base_burn_in, checkpoint" begin
+    measure = Measure()
+    push_energy!(measure, get_log_spanning_forests, gamma)
+    start(seed) = begin
+        rng = PCG.PCGStateOneseq(UInt64, seed)
+        (LinkCutPartition(ais_graph, constraints, num_dists; rng=rng), rng)
+    end
+
+    # The base chain runs in place, so two calls on the same partition and rng are
+    # one longer run: the same log weights, sample for sample.
+    p1, r1 = start(4242)
+    whole = run_annealed_importance_sampling!(p1, proposal, measure, 80, 10, 5, r1;
+                                              path=anneal_forest_weight)
+    p2, r2 = start(4242)
+    first_half = run_annealed_importance_sampling!(p2, proposal, measure, 40, 10, 5,
+                                                   r2; path=anneal_forest_weight)
+    second_half = run_annealed_importance_sampling!(p2, proposal, measure, 40, 10, 5,
+                                                    r2; path=anneal_forest_weight,
+                                                    first_sample=5)
+    @test vcat(first_half, second_half) == whole
+    @test p2.node_to_dist == p1.node_to_dist
+    @test r2.state == r1.state
+
+    # base_burn_in is base-chain steps at the base measure that make no sample: the
+    # same as running them first by hand
+    base = Measure()
+    push_energy!(base, get_log_spanning_forests, 0.0)
+    p3, r3 = start(4242)
+    burned = run_annealed_importance_sampling!(p3, proposal, measure, 40, 10, 5, r3;
+                                               path=anneal_forest_weight,
+                                               base_burn_in=25)
+    p4, r4 = start(4242)
+    run_metropolis_hastings!(p4, proposal, base, 25, r4)
+    by_hand = run_annealed_importance_sampling!(p4, proposal, measure, 40, 10, 5, r4;
+                                                path=anneal_forest_weight)
+    @test length(burned) == 4
+    @test burned == by_hand
+
+    # A checkpoint of the returned partition and rng is the base chain's state.
+    mktempdir() do dir
+        file = joinpath(dir, "base.checkpoint.json")
+        save_checkpoint(file, p2, r2; step=80)
+        cp = load_checkpoint(file)
+        restored = restore_partition(cp, ais_graph)
+        @test restored.node_to_dist == p2.node_to_dist
+        @test restore_rng(cp).state == r2.state
+    end
+
+    # first_sample names the maps and is recorded in the header
+    mktempdir() do dir
+        path = joinpath(dir, "ais.jsonl")
+        p, r = start(77)
+        writer = Writer(measure, constraints, p, path; weight_type=Float64)
+        run_annealed_importance_sampling!(p, proposal, measure, 30, 10, 5, r;
+                                          path=anneal_forest_weight, writer=writer,
+                                          first_sample=21, base_burn_in=15)
+        close_writer(writer)
+        io = CycleWalk.AtlasIO.smartOpen(path, "r")
+        atlas = CycleWalk.AtlasIO.openAtlas(io)
+        maps = CycleWalk.AtlasIO.nextMaps(atlas)
+        close(io)
+        @test [m.name for m in maps] == ["sample21", "sample22", "sample23"]
+        params = atlas.atlasParam["chain.parameters"]
+        @test params["first_sample"] == 21
+        @test params["base_burn_in"] == 15
+    end
+
+    p5, r5 = start(1)
+    @test_throws ArgumentError run_annealed_importance_sampling!(
+        p5, proposal, measure, 10, 10, 5, r5; first_sample=0)
+    @test_throws ArgumentError run_annealed_importance_sampling!(
+        p5, proposal, measure, 10, 10, 5, r5; base_burn_in=-1)
+end
+
+@testset "multi-step annealing runs and returns finite weights" begin
         rng = PCG.PCGStateOneseq(UInt64, 4541901234)
         partition = LinkCutPartition(ais_graph, constraints, num_dists;
                                      rng=rng)
