@@ -84,6 +84,7 @@ if checkpoint_file !== nothing
                         "atlas_date"                  => writer.atlas.date,
                         "atlas_format_version"        => atlas_format_version,
                         "segment"                     => 1,
+                        "cli_overrides"               => cli_overrides,
                         "rng_seed"                    => rng_seed,
                         length_key                    => run_length,
                         "cumulative_"*length_key      => run_length,

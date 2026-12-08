@@ -521,8 +521,9 @@ julia --project=. run_cyclewalk_toml.jl toml/param_ct.toml \
   Keys within a table are open — supplying a *new* parameter is the point.
 - Setting the same value with both a flag and `--set` is an error rather than a silent
   winner: a run whose `gamma` has two answers should not pick one.
-- Overrides are recorded in the Atlas header under `cli_overrides`, since the embedded
-  config file alone would not show them.
+- The Atlas header lists everything the command line set, flags and `--set` alike, under
+  `cli_overrides`, since the embedded config file alone would not show it. An
+  [extension](#extending-a-finished-run) applies that list.
 
 ## Worked examples
 
@@ -611,13 +612,40 @@ julia --project=. run_cyclewalk_extend.jl output/grid/<atlas>.jsonl.gz \
 ```
 
 Adds samples to an existing Atlas, restarting from the last plan it recorded and reading
-the configuration back out of its header — so the extension derives its settings exactly
-as the original run did. For a `bud` or `cycle_bud` run, give the length as `--add_steps`
+the configuration back out of its header, with the command-line settings listed there
+applied to it — so the extension derives its settings exactly as the original run did. For a `bud` or `cycle_bud` run, give the length as `--add_steps`
 (chain steps, as is `--burn_in`). `--burn_in` discards steps before recording resumes. An Atlas
 records a districting rather than a spanning forest, so on restart a random forest is
 drawn consistent with the last recorded partition — the districting itself carries over
 unchanged from the atlas; only the forest coordinate is refreshed. The extension is
 written in the parent's Atlas format version, whatever `atlas_format_version` the config names.
+
+### Changing settings, and the check that stops a mistake
+
+Before sampling, the extension compares what it is about to run with the parent's header:
+the energies and their weights, the number of districts, the population bounds and the
+walk. If they differ it stops and says how.
+
+| Flag of `run_cyclewalk_extend.jl` | Effect |
+| --- | --- |
+| `--set <table>.<key>=<value>` | as for the runner; added to the list handed to later segments |
+| `--change_target` | allow a different measure or constraints, on purpose; `segment` mode only |
+| `--force` | allow a different walk |
+
+Setting any `mcmc` key with `--set` also allows a different walk, which changes how the
+chain moves but not what it samples.
+
+Atlases written before the header listed the command-line flags may be stopped by this
+check, if their run used `--gamma`, `--iso_weight`, `--pop_dev`, `--num_dists` or
+`--two_cycle_walk_frac`. Give the value the run used with `--set`, for example
+`--set measure.iso_weight=0.3`. (`thread_id` is read back from the parent's seed.)
+
+The check cannot see the map, its edge weights, other constraints or the settings inside
+an energy. A script of your own that restarts a run can make the same comparison:
+
+```julia
+CycleWalk.check_matches_atlas("old.jsonl.gz", measure, constraints, partition)
+```
 
 ### Restarting from a checkpoint
 
@@ -684,6 +712,8 @@ when restarting from an Atlas without a checkpoint.
 | `AssertionError: 0 ≤ two_cycle_walk_frac ≤ 1` | Exactly that. |
 | `… does not apply to …, which takes mcmc.steps and run.out_freq` | A key of another walk, or `-s`, in a `bud` or `cycle_bud` run. |
 | `--add_cycle_walk_steps does not apply to this run's walk` | Extending a `bud` or `cycle_bud` run takes `--add_steps`. |
+| `this would not continue the run in …` | The extension differs from the parent. See [the check](#changing-settings-and-the-check-that-stops-a-mistake). |
+| `--change_target needs --mode segment` | A different measure goes in its own file. |
 | `derived column name "x" is not a string` / `derived column "x"'s expression … is not a string` | A `[plans.derive]` entry's name or expression isn't a TOML string. |
 | `derived column "x" collides with a column already on the graph …` | The name is already a raw column, or an earlier `[plans.derive]` entry in the same run. Pick a different name. |
 | `the expression "…" refers to "z", which is not a known column` | A `[plans.derive]` expression names a column that isn't one of the graph's raw columns — remember derived expressions can't reference each other, only raw columns. |

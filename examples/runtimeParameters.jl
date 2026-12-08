@@ -41,15 +41,17 @@ params["run"]["run_diagnostics"]= args[:run_diagnostics]!=nothing ? args[:run_di
 # ...then the generic overrides, which reach keys no flag above names. A key a flag
 # also set is an error rather than a silent winner: a run whose gamma has two answers
 # should not pick one.
-apply_set_overrides!(params, cli_overrides;
-                     named_flags=Dict("measure.gamma"          => (args[:gamma], "--gamma"),
-                                      "measure.iso_weight"     => (args[:iso_weight], "--iso_weight"),
-                                      "run.thread_id"          => (args[:thread_id], "--thread_id"),
-                                      "mcmc.two_cycle_walk_frac" => (args[:two_cycle_walk_frac], "--two_cycle_walk_frac"),
-                                      "mcmc.cycle_walk_steps"  => (args[:cycle_walk_steps], "--cycle_walk_steps"),
-                                      "plans.num_dists"        => (args[:num_dists], "--num_dists"),
-                                      "plans.pop_dev"          => (args[:pop_dev], "--pop_dev"),
-                                      "run.run_diagnostics"    => (args[:run_diagnostics], "--run_diagnostics")))
+named_flags = OrderedDict("measure.gamma"          => (args[:gamma], "--gamma"),
+                          "measure.iso_weight"     => (args[:iso_weight], "--iso_weight"),
+                          "run.thread_id"          => (args[:thread_id], "--thread_id"),
+                          "mcmc.two_cycle_walk_frac" => (args[:two_cycle_walk_frac], "--two_cycle_walk_frac"),
+                          "mcmc.cycle_walk_steps"  => (args[:cycle_walk_steps], "--cycle_walk_steps"),
+                          "plans.num_dists"        => (args[:num_dists], "--num_dists"),
+                          "plans.pop_dev"          => (args[:pop_dev], "--pop_dev"),
+                          "run.run_diagnostics"    => (args[:run_diagnostics], "--run_diagnostics"))
+apply_set_overrides!(params, cli_overrides; named_flags=named_flags)
+# from here on the list holds everything the command line set, flags included
+record_flags!(cli_overrides, named_flags)
 
 derived_params = derive_params(params, toml_config_file;
                                cli_overrides=cli_overrides)

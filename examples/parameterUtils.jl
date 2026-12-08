@@ -459,6 +459,36 @@ function apply_set_overrides!(params::AbstractDict, overrides::AbstractDict;
 end
 
 """
+    record_flags!(overrides, named_flags) -> overrides
+
+Add the named command-line flags that were given to the list of `--set` overrides, each
+under the config key it sets. `named_flags` is as for [`apply_set_overrides!`](@ref).
+The list is what the Atlas header records under `cli_overrides`: with the config file,
+it gives the settings a run used.
+"""
+function record_flags!(overrides::AbstractDict, named_flags::AbstractDict)
+    for (path, (value, _)) in named_flags
+        value === nothing || (overrides[path] = value)
+    end
+    return overrides
+end
+
+"""
+    recover_thread_id(header, rng_seed_base) -> Union{Int, Nothing}
+
+The `thread_id` a first segment ran with, read back from the seed its header records, or
+`nothing` if the header does not settle it. Older Atlases do not list `--thread_id`.
+"""
+function recover_thread_id(header::AbstractDict, rng_seed_base::Integer)
+    Int(get(header, "segment", 1)) == 1 || return nothing
+    chain = get(header, "chain.parameters", nothing)
+    seed = chain isa AbstractDict ? get(chain, "seed", nothing) : nothing
+    seed isa Integer || return nothing
+    thread_id, remainder = divrem(seed - rng_seed_base, 15123)
+    return remainder == 0 ? Int(thread_id) : nothing
+end
+
+"""
     parameter_tag(specs, parameters; exclude=("gamma", "iso_weight")) -> String
 
 The `_name<value>` fragments an atlas file name needs so that two runs whose measures

@@ -1,8 +1,10 @@
 # Tests for `CycleWalk.run_mixed_walk!`, the cycle walk and BUD walk taking turns.
 #
-# Uses `enumerate_small_square_plans`, `exact_plan_distribution` and `canonical_plan`
-# from small_square_p88_bud_walk.jl and `weight_small_square_base_graph` from
-# small_square_p88_weighted.jl, so this file must be included after those.
+# Uses `enumerate_small_square_plans`, `exact_plan_distribution`, `canonical_plan` and
+# `test_plan_distribution` from small_square_p88_bud_walk.jl,
+# `weight_small_square_base_graph` from small_square_p88_weighted.jl and
+# `modify_edge_len_small_square_base_graph` from small_square_p88_polsby_popper.jl, so
+# this file must be included after those.
 
 using AtlasIO
 
@@ -49,6 +51,28 @@ end
         @test all(haskey(exact, p) for p in keys(counts))
         tv = 0.5 * sum(abs(get(counts, p, 0)/records - pr) for (p, pr) in exact)
         @test tv < 0.035
+    end
+end
+
+# Compactness is cached on the partition, and the cache outlives a switch of walks.
+@testset "mixed walk with compactness keeps the exact plan distribution" begin
+    constraints = initialize_constraints()
+    add_constraint!(constraints, PopulationConstraint(4,4))
+    plans = enumerate_small_square_plans()
+    graph = modify_edge_len_small_square_base_graph()
+    # strong enough to move the distribution by about 0.2 in total variation, weak
+    # enough that the chain still moves freely between plans
+    iso_weight = 0.02
+    walks = cycle_bud_walks(constraints; bud_share=0.5, bud_block=7)
+    mixed!(partition, measure, steps, rng) =
+        CycleWalk.run_mixed_walk!(partition, walks, measure, steps, rng)
+    for gamma in (0.0, 0.5)
+        measure = Measure()
+        gamma > 0 && push_energy!(measure, get_log_spanning_forests, gamma)
+        push_energy!(measure, get_isoperimetric_score, iso_weight)
+        test_plan_distribution(graph, constraints, measure, gamma, iso_weight, plans;
+                               advance! =mixed!, thin=10,
+                               label="mixed walk, compactness, gamma=$gamma")
     end
 end
 
