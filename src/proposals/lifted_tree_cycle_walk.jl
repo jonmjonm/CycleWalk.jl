@@ -654,6 +654,8 @@ closure is what gets passed (often in a weighted mixture) to
 function build_lifted_tree_cycle_walk(
     constraints::Constraints
 )
+    has_district_seats(constraints) && throw(ArgumentError(
+        "the two-tree cycle walk does not yet support multi-member districts"))
     f(p::LinkCutPartition, 
       r::AbstractRNG; 
       diagnostics::Union{Nothing, ProposalDiagnostics}=nothing) =

@@ -977,6 +977,8 @@ function build_bud_walk(
     wilson_prob::Float64=0.0,
     updown_steps::Int=0,
 )
+    has_district_seats(constraints) && throw(ArgumentError(
+        "the BUD walk does not yet support multi-member districts"))
     f(p::LinkCutPartition,
       r::AbstractRNG;
       diagnostics::Union{Nothing, ProposalDiagnostics}=nothing) =

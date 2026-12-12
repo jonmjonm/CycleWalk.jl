@@ -9,7 +9,7 @@ using DataStructures:
 using Graphs
 using RandomNumbers
 using LinearAlgebra
-using SparseArrays: rowvals, nonzeros, nzrange, sparse
+using SparseArrays: rowvals, nonzeros, nzrange, sparse, SparseMatrixCSC
 using Hungarian
 import Combinatorics
 using Dates
@@ -92,6 +92,8 @@ export AbstractGraph,
     satisfies_constraint,
     satisfies_constraints,
     add_constraint!,
+    set_district_seats!,
+    has_district_seats,
     push_constraint!,
     AbstractConstraint,
     PopulationConstraint,
@@ -252,6 +254,7 @@ include("./measure/constraints/mfr_constraints_interpreter.jl")
 
 include("./partition/link_cut_partition.jl")
 include("./partition/mfr_partition_ext.jl")
+include("./partition/seated_initializer.jl")
 
 include("./measure/constraints/check_constraints.jl")
 

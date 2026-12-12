@@ -6,12 +6,24 @@ Container for the constraints a sampled plan must satisfy. The population
 checked specially; all other constraints live in `constraints`, with parallel
 human-readable `descriptions` for output metadata. Build one with
 [`initialize_constraints`](@ref) and [`add_constraint!`](@ref).
+
+`seats` is `nothing` for ordinary single-member districts. For multi-member districts
+it is the seat vector `S = [s_1, ..., s_K]` set by [`set_district_seats!`](@ref):
+district label `d` has `s_d` seats, and `population_constraint` holds the *per-seat*
+bounds `[min_pop, max_pop]`, so district `d` must have population in
+`s_d * [min_pop, max_pop]`.
 """
 mutable struct Constraints
 	population_constraint::PopulationConstraint
 	constraints::Vector{AbstractConstraint}
 	descriptions::Vector{String}
+	seats::Union{Nothing, Vector{Int}}
 end
+
+Constraints(population_constraint::PopulationConstraint,
+            constraints::Vector{AbstractConstraint},
+            descriptions::Vector{String}) =
+	Constraints(population_constraint, constraints, descriptions, nothing)
 
 """
     Constraints(population_constraint=nothing)
@@ -79,6 +91,96 @@ end
 Alias for [`add_constraint!`](@ref).
 """
 const push_constraint! = add_constraint!
+
+"""
+    set_district_seats!(constraints, seats)
+
+Make the plan multi-member: district label `d` gets `seats[d]` seats, so a plan has
+`length(seats)` districts holding `sum(seats)` seats in all. The population constraint
+is then read per seat: build it with `PopulationConstraint(graph, sum(seats), tol)` so
+that `[min_pop, max_pop]` is the window for one seat, and district `d` must have
+population in `seats[d] * [min_pop, max_pop]`.
+
+Seat counts stay with their labels for the whole run. The order of `seats` is only
+the labelling: `[2,1,1]` and `[1,2,1]` describe the same plans.
+
+Passing `nothing` returns the set to ordinary single-member districts.
+"""
+function set_district_seats!(
+	constraints::Constraints,
+	seats::Union{Nothing, AbstractVector{<:Integer}}
+)
+	if seats === nothing
+		constraints.seats = nothing
+		return constraints
+	end
+	isempty(seats) && throw(ArgumentError("seats must not be empty"))
+	all(s -> s >= 1, seats) ||
+		throw(ArgumentError("every district needs at least one seat, got $seats"))
+	constraints.seats = Vector{Int}(seats)
+	return constraints
+end
+
+"""
+    has_district_seats(constraints)::Bool
+
+Whether `constraints` describe multi-member districts (a seat vector is set).
+"""
+has_district_seats(constraints::Constraints) = constraints.seats !== nothing
+
+"""
+    seat_pop_bounds(population_constraint, s)
+
+Population window `(s * min_pop, s * max_pop)` of a district with `s` seats, as
+`Float64`s.
+"""
+@inline function seat_pop_bounds(pc::PopulationConstraint, s::Integer)
+	return (s * Float64(pc.min_pop), s * Float64(pc.max_pop))
+end
+
+"""
+    check_seat_windows_disjoint(constraints)
+
+Throw an `ArgumentError` unless the population windows of the distinct seat counts in
+`constraints.seats` are pairwise disjoint (for consecutive sizes `s < s'`,
+`s * max_pop < s' * min_pop`). Disjoint windows mean a district's population
+determines its seat count, which the multi-member proposals rely on. With per-seat
+tolerance `tol` this holds for seat counts up to about `(1 - tol) / (2 tol)`.
+"""
+function check_seat_windows_disjoint(constraints::Constraints)
+	seats = constraints.seats
+	seats === nothing && return nothing
+	pc = constraints.population_constraint
+	isfinite(Float64(pc.max_pop)) || throw(ArgumentError(
+		"multi-member districts need a finite per-seat population constraint; " *
+		"add PopulationConstraint(graph, sum(seats), tol) first"))
+	sizes = sort!(unique(seats))
+	for i in 1:length(sizes)-1
+		s, t = sizes[i], sizes[i+1]
+		if !(seat_pop_bounds(pc, s)[2] < seat_pop_bounds(pc, t)[1])
+			throw(ArgumentError(
+				"population windows for $s and $t seats overlap " *
+				"($(seat_pop_bounds(pc, s)) vs $(seat_pop_bounds(pc, t))); " *
+				"reduce the population tolerance"))
+		end
+	end
+	return nothing
+end
+
+"""
+    seat_count_for_pop(constraints, pop)
+
+The seat count `s` among `constraints.seats` whose window `s * [min_pop, max_pop]`
+contains `pop`, or `0` if none does.
+"""
+function seat_count_for_pop(constraints::Constraints, pop::Real)::Int
+	pc = constraints.population_constraint
+	for s in unique(constraints.seats)
+		lo, hi = seat_pop_bounds(pc, s)
+		lo <= pop <= hi && return s
+	end
+	return 0
+end
 
 # function _apply_constraint_fn(
 # 	satisfies_fn::Function,

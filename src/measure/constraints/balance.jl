@@ -78,19 +78,22 @@ function update_balance_data!(
 end
 
 """
-    satisfies_constraint(partition, population_constraint, districts=...; update=nothing)::Bool
+    satisfies_constraint(partition, population_constraint, districts=...;
+                         update=nothing, seats=nothing)::Bool
 
 Return whether every district in `districts` has population within
 `[min_pop, max_pop]`, using the cached [`BalanceData`](@ref) (rebuilt if stale, and
 extended with the proposed populations when `update` is given). With an `update`,
-only the changed districts are checked.
+only the changed districts are checked. With a seat vector `seats`, district `di`
+must instead lie in `seats[di] * [min_pop, max_pop]`.
 """
 function satisfies_constraint(
     partition::LinkCutPartition,
     population_constraint::PopulationConstraint,
     districts::Union{Tuple{Vararg{T}}, Vector{T}}
         = collect(1:partition.num_dists);
-    update::Union{Update, Nothing}=nothing
+    update::Union{Update, Nothing}=nothing,
+    seats::Union{Nothing, Vector{Int}}=nothing
 )::Bool where T<:Int
     if !haskey(partition.energy_data, BalanceData)
         partition.energy_data[BalanceData] = BalanceData(partition)
@@ -112,7 +115,10 @@ function satisfies_constraint(
         active_dist_pops = data.dist_pops_update
     end
 
-    return satisfies_constraint(population_constraint, active_dist_pops,
+    seats === nothing && return satisfies_constraint(population_constraint,
+                                                     active_dist_pops,
+                                                     active_districts)
+    return satisfies_constraint(population_constraint, seats, active_dist_pops,
                                 active_districts)
 end
 
@@ -132,6 +138,25 @@ function satisfies_constraint(
         if !(pop_constraint.min_pop <= pop <= pop_constraint.max_pop)
             return false
         end
+    end
+    return true
+end
+
+"""
+    satisfies_constraint(pop_constraint, seats, dist_pops, districts)::Bool
+
+Multi-member version of the low-level check: return `true` if `dist_pops[di]` lies in
+`seats[di] * [min_pop, max_pop]` for every `di` in `districts`.
+"""
+function satisfies_constraint(
+    pop_constraint::PopulationConstraint,
+    seats::Vector{Int},
+    dist_pops::Vector{Float64},
+    districts::Union{Tuple{Vararg{T}}, Vector{T}}
+)::Bool where T<:Int
+    for di in districts
+        lo, hi = seat_pop_bounds(pop_constraint, seats[di])
+        lo <= dist_pops[di] <= hi || return false
     end
     return true
 end

@@ -136,6 +136,10 @@ levels, an initial balanced `MultiLevelPartition` is drawn, flattened to a
 node-to-district assignment, and wrapped in a link-cut tree. The resulting plan is
 asserted to satisfy `constraints` (including population). This is the constructor
 used in practice to seed a run.
+
+With multi-member districts (a seat vector set by [`set_district_seats!`](@ref)),
+`num_dists` is the number of districts, `length(seats)`, and the plan is drawn by
+[`seated_initial_assignment`](@ref) instead, with label `d` holding `seats[d]` seats.
 """
 function LinkCutPartition(
     graph::MultiLevelGraph,
@@ -144,6 +148,8 @@ function LinkCutPartition(
     rng::AbstractRNG=PCG.PCGStateOneseq(UInt64),
     verbose::Bool=false
 ) where U <: Int
+    has_district_seats(constraints) &&
+        return seated_link_cut_partition(graph, constraints, num_dists; rng=rng)
     mfr_constraints, levels = interpret_constraints(constraints, graph)
     ml_graph = multi_level_graph(graph.graphs_by_level[end], levels)
     partition = MultiLevelPartition(ml_graph, mfr_constraints, num_dists; 

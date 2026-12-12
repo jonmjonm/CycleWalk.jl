@@ -5,7 +5,9 @@
 Return `true` if `partition` (optionally as modified by `update`) satisfies every
 constraint in `constraints` for the given `districts`. The population constraint is
 only checked when `check_population=true`, since during sampling it is enforced
-separately inside the proposal; the other constraints are always checked.
+separately inside the proposal; the other constraints are always checked. With a seat
+vector set (see [`set_district_seats!`](@ref)), each district's population is checked
+against its own window `seats[d] * [min_pop, max_pop]`.
 """
 function satisfies_constraints(
 	partition::LinkCutPartition,
@@ -15,9 +17,10 @@ function satisfies_constraints(
 	check_population::Bool = false,
 	update::Union{Update, Nothing}=nothing
 )::Bool where T<:Int
-	if check_population && !satisfies_constraint(partition, 
+	if check_population && !satisfies_constraint(partition,
 		                                    constraints.population_constraint,
-		                                    districts; update=update)
+		                                    districts; update=update,
+		                                    seats=constraints.seats)
 		return false
 	end
 	
