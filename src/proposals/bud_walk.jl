@@ -383,11 +383,18 @@ function build_cut_table_from_prefix(
     W = zeros(Float64, maximum(hi .- lo) + 1, k + 1)
     W[1, 1] = 1.0
     for t in 1:k
+        # previous boundaries p with segment p+1..q in [min_pop, max_pop]: the
+        # search results move forward with q (see advance_first), so one binary
+        # search places each pointer at the start of the row
+        s0 = S[lo[t+1]+1]
+        ifirst = searchsortedfirst(S, s0 - max_pop)
+        ilast = searchsortedlast(S, s0 - min_pop)
         for q in lo[t+1]:hi[t+1]
             s = S[q+1]
-            # previous boundaries p with segment p+1..q in [min_pop, max_pop]
-            plo = max(searchsortedfirst(S, s - max_pop) - 1, lo[t])
-            phi = min(searchsortedlast(S, s - min_pop) - 1, hi[t], q - 1)
+            ifirst = advance_first(S, ifirst, s - max_pop)
+            ilast = advance_last(S, ilast, s - min_pop)
+            plo = max(ifirst - 1, lo[t])
+            phi = min(ilast - 1, hi[t], q - 1)
             acc = 0.0
             for p in plo:phi
                 acc += W[p - lo[t] + 1, t]

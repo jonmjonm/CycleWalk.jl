@@ -139,6 +139,11 @@ function build_seated_cut_table_from_prefix(
     lo = Vector{Int}(undef, nstates)
     hi = Vector{Int}(undef, nstates)
     W = Vector{Vector{Float64}}(undef, nstates)
+    # per size class, the pointers that replace the two binary searches of each entry
+    # (see advance_first)
+    nsizes = length(cls.sizes)
+    ifirst = zeros(Int, nsizes)
+    ilast = zeros(Int, nsizes)
     lo[1] = hi[1] = 0
     W[1] = [1.0]
     for state in 2:nstates
@@ -157,6 +162,14 @@ function build_seated_cut_table_from_prefix(
             hi[state] = min(hi_s, m - (k - t))
         end
         W[state] = zeros(Float64, max(hi[state] - lo[state] + 1, 0))
+        if lo[state] <= hi[state]
+            s0 = S[lo[state]+1]
+            for j in 1:nsizes
+                blo, bhi = cls.bounds[j]
+                ifirst[j] = searchsortedfirst(S, s0 - bhi)
+                ilast[j] = searchsortedlast(S, s0 - blo)
+            end
+        end
         for q in lo[state]:hi[state]
             s = S[q+1]
             acc = 0.0
@@ -165,8 +178,10 @@ function build_seated_cut_table_from_prefix(
                 prev = state - cls.radix[j]
                 lo[prev] > hi[prev] && continue
                 blo, bhi = cls.bounds[j]
-                plo = max(searchsortedfirst(S, s - bhi) - 1, lo[prev])
-                phi = min(searchsortedlast(S, s - blo) - 1, hi[prev], q - 1)
+                ifirst[j] = advance_first(S, ifirst[j], s - bhi)
+                ilast[j] = advance_last(S, ilast[j], s - blo)
+                plo = max(ifirst[j] - 1, lo[prev])
+                phi = min(ilast[j] - 1, hi[prev], q - 1)
                 Wprev = W[prev]
                 for p in plo:phi
                     acc += Wprev[p - lo[prev] + 1]

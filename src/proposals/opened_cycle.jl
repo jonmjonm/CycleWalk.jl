@@ -73,3 +73,39 @@ The inverse edge weights of the path left by cutting `cycle` at edge `e`: path e
 """
 opened_inv_w(cycle::DoubledCycle, e::Int) =
     view(cycle.inv_w, (e + 1):(e + cycle.m - 1))
+
+# Searches on prefix sums that move forward. A DP table looks up, for each boundary
+# `q` of a row, the range of earlier boundaries whose segment has a valid population;
+# as `q` grows that range only moves forward. So each row places its two pointers with
+# one binary search and then moves them forward, instead of searching again per `q`.
+
+"""
+    advance_first(S, i, x)
+
+`searchsortedfirst(S, x)` (the first index with `S[i] >= x`, or `length(S) + 1`),
+found by moving forward from index `i`, which must be at or before the answer: for
+example the answer for an earlier `x' <= x`. Compares with `isless`, as
+`searchsortedfirst` does, so the two always agree.
+"""
+@inline function advance_first(S::AbstractVector{Float64}, i::Int, x::Float64)
+    n = length(S)
+    @inbounds while i <= n && isless(S[i], x)
+        i += 1
+    end
+    return i
+end
+
+"""
+    advance_last(S, j, x)
+
+`searchsortedlast(S, x)` (the last index with `S[j] <= x`, or `0`), found by moving
+forward from index `j`, which must be at or before the answer: for example the answer
+for an earlier `x' <= x`. Compares with `isless`, as `searchsortedlast` does.
+"""
+@inline function advance_last(S::AbstractVector{Float64}, j::Int, x::Float64)
+    n = length(S)
+    @inbounds while j < n && !isless(x, S[j+1])
+        j += 1
+    end
+    return j
+end
