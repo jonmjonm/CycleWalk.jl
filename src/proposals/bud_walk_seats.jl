@@ -274,61 +274,61 @@ function achievable_seat_sums(cls::SeatClasses)::Vector{Vector{Int}}
 end
 
 """
-    edge_supports_all_seated_splits(cycle_weights, edge_ind, cls, sums, total_pop)
-
-The seated form of [`edge_supports_all_k_splits`](@ref), a cheap necessary condition
-for cycle edge `edge_ind` to be a cut of some valid collection: going around the
-cycle from it, for every `t = 1..k-1` some boundary must have its population before it
-in the window of `σ` seats and after it in the window of the other seats, for some
-`σ` in `sums[t]` (see [`achievable_seat_sums`](@ref)).
-"""
-function edge_supports_all_seated_splits(
-    cycle_weights::Vector{Float64},
-    edge_ind::Int,
-    cls::SeatClasses,
-    sums::Vector{Vector{Int}},
-    total_pop::Float64,
-)::Bool
-    m = length(cycle_weights)
-    k = cls.districts
-    found = falses(k - 1)
-    remaining = k - 1
-    idx = (edge_ind == m) ? 1 : (edge_ind + 1)
-    cur_pop = 0.0
-    for _ in 1:(m - 1)
-        cur_pop += cycle_weights[idx]
-        other_pop = total_pop - cur_pop
-        for t in 1:(k - 1)
-            found[t] && continue
-            for σ in sums[t]
-                rest = cls.total_seats - σ
-                if σ * cls.min_pop <= cur_pop <= σ * cls.max_pop &&
-                   rest * cls.min_pop <= other_pop <= rest * cls.max_pop
-                    found[t] = true
-                    remaining -= 1
-                    remaining == 0 && return true
-                    break
-                end
-            end
-        end
-        idx = (idx == m) ? 1 : (idx + 1)
-    end
-    return false
-end
-
-"""
     find_candidate_seated_cut_edges(cycle_weights, cls)
 
-The cycle edges that pass [`edge_supports_all_seated_splits`](@ref).
+The cycle edges that pass a cheap necessary condition for being a cut of some valid
+collection: going around the cycle from the edge, for every `t = 1..k-1` some
+boundary must have its population before it in the window of `σ` seats and after it
+in the window of the other seats, for some `σ` in `sums[t]` (see
+[`achievable_seat_sums`](@ref)). Every edge with a valid collection passes, so the
+sampler, which keeps only the edges whose DP weight `Z[e]` is positive, does not
+depend on how many others pass.
+
+For each `(t, σ)` the allowed populations before the boundary form one interval
+`[L, U]`, so edge `e` passes it when some boundary's prefix sum lies in
+`pre[e+1] .+ [L, U]` on the doubled cycle. That window only moves forward with `e`,
+so one pointer that moves forward checks every edge in `O(m)`, instead of walking the
+cycle once per edge. The interval is widened by a relative `1e-9`, so that rounding
+never drops an edge that has a valid collection; at worst it lets one through that
+the DP then gives `Z[e] = 0`.
 """
 function find_candidate_seated_cut_edges(
     cycle_weights::Vector{Float64},
     cls::SeatClasses,
 )::Vector{Int}
+    m = length(cycle_weights)
     sums = achievable_seat_sums(cls)
     total = sum(cycle_weights)
-    return [ei for ei in 1:length(cycle_weights)
-            if edge_supports_all_seated_splits(cycle_weights, ei, cls, sums, total)]
+    pre = Vector{Float64}(undef, 2m + 1)
+    pre[1] = 0.0
+    for j in 1:2m
+        pre[j+1] = pre[j] + cycle_weights[mod1(j, m)]
+    end
+    slack = 1e-9 * max(total, 1.0)
+    passes = trues(m)
+    ok_t = falses(m)
+    for t in 1:(cls.districts - 1)
+        fill!(ok_t, false)
+        for σ in sums[t]
+            rest = cls.total_seats - σ
+            L = max(σ * cls.min_pop, total - rest * cls.max_pop) - slack
+            U = min(σ * cls.max_pop, total - rest * cls.min_pop) + slack
+            L <= U || continue
+            # boundaries of the cycle opened at e are pre[j] - pre[e+1] for
+            # j in e+2:e+m; j is the first of them at or above the window's start
+            j = 1
+            for e in 1:m
+                base = pre[e+1]
+                j = max(j, e + 2)
+                while j <= e + m && pre[j] < base + L
+                    j += 1
+                end
+                j <= e + m && pre[j] <= base + U && (ok_t[e] = true)
+            end
+        end
+        passes .&= ok_t
+    end
+    return findall(passes)
 end
 
 """
