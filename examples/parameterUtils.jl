@@ -524,22 +524,26 @@ function walk_run_metadata(p, proposal, steps; kwargs...)
 end
 
 """
-    build_run_diagnostics(p, main_walk) -> RunDiagnostics
+    build_run_diagnostics(p, proposal, main_walk) -> RunDiagnostics
 
-The diagnostics `run.run_diagnostics` turns on, for the two-tree cycle walk (in
-`"cycle_bud"` too, where they cover its cycle walk steps). The BUD walk records none,
-as in `run_bud_ct_county.jl`: asking for them only warns.
+The diagnostics `run.run_diagnostics` turns on, for the `proposal` and `main_walk`
+that [`build_run_proposal`](@ref) returned. The two-tree cycle walk records acceptance
+ratios, cycle lengths and changed-node counts; the BUD walk records district counts.
+`"cycle_bud"` records both.
 """
-function build_run_diagnostics(p, main_walk)
+function build_run_diagnostics(p, proposal, main_walk)
     diagnostics = RunDiagnostics()
     p.run_diagnostics_flag == true || return diagnostics
-    if p.walk == "bud"
-        @warn "run.run_diagnostics is ignored: the BUD walk records no diagnostics"
-        return diagnostics
+    if p.walk != "bud"
+        push_diagnostic!(diagnostics, main_walk, AcceptanceRatios(), desc = "cycle_walk")
+        push_diagnostic!(diagnostics, main_walk, CycleLengthDiagnostic())
+        push_diagnostic!(diagnostics, main_walk, DeltaNodesDiagnostic())
     end
-    push_diagnostic!(diagnostics, main_walk, AcceptanceRatios(), desc = "cycle_walk")
-    push_diagnostic!(diagnostics, main_walk, CycleLengthDiagnostic())
-    push_diagnostic!(diagnostics, main_walk, DeltaNodesDiagnostic())
+    if p.walk != "cycle_walk"
+        bud = p.walk == "bud" ? main_walk : proposal[2].proposal
+        push_diagnostic!(diagnostics, bud, BudDistrictCountDiagnostic(),
+                         desc = "bud_walk")
+    end
     return diagnostics
 end
 

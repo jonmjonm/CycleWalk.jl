@@ -121,6 +121,7 @@ export AbstractGraph,
     UniqueCuttableEdgesDiagnostic,
     MaxSwappablePopulationDiagnostic,
     AvgSwappablePopulationDiagnostic,
+    BudDistrictCountDiagnostic,
     push_diagnostic!,
 
     # Writer
@@ -285,6 +286,7 @@ include("./diagnostics/delta_nodes.jl")
 include("./diagnostics/cuttable_edge_pairs.jl")
 include("./diagnostics/unique_cuttable_edges.jl")
 include("./diagnostics/swappable_pop.jl")
+include("./diagnostics/bud_district_counts.jl")
 
 include("./observables/node_counts.jl")
 include("./observables/partisan_lean.jl")

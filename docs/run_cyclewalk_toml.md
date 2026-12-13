@@ -119,7 +119,8 @@ out_freq = 1000        # chain steps
 The BUD walk is a single proposal covering both within-district and between-district
 moves, so there is no `two_cycle_walk_frac`, and lengths are plain chain steps.
 `cycle_walk_steps`, `two_cycle_walk_frac` and `cycle_walk_out_freq` are refused rather
-than ignored. `run_diagnostics` has no effect. Everything else in this document applies
+than ignored. `run_diagnostics` records district counts
+(see [`[run]`](#run--output-seeding-diagnostics)). Everything else in this document applies
 unchanged, including checkpoints. See
 [`examples/toml/param_ct_bud.toml`](../examples/toml/param_ct_bud.toml).
 
@@ -152,7 +153,7 @@ more than twice as much with blocks of 1.
 
 Lengths are chain steps, so `steps = 1e5` is not the same length as
 `cycle_walk_steps = 1e5`. `wilson_prob` and `updown_steps` apply to the BUD steps, and
-`run_diagnostics` to the cycle walk steps. See
+`run_diagnostics` covers both kinds of step. See
 [`examples/toml/param_ct_cycle_bud.toml`](../examples/toml/param_ct_cycle_bud.toml).
 
 Mix the walks this way, not by listing both in one proposal mixture for
@@ -439,7 +440,7 @@ Rules worth knowing:
 | `thread_id` | integer | **required** | Identifies this chain: it seeds the RNG (`rng_seed_base + 15123*thread_id`) and appears in the file name. Run the same config with different `thread_id`s for independent chains. |
 | `cycle_walk_out_freq` | integer | **required** | Record a plan every this many *two-tree* steps. (Cycle walk.) |
 | `out_freq` | integer | **required** for `bud`, `cycle_bud` | Record a plan every this many chain steps. |
-| `run_diagnostics` | boolean | **required** | `true` attaches acceptance ratios, cycle lengths and changed-node counts to the cycle-walk proposal; they are written alongside each recorded plan. |
+| `run_diagnostics` | boolean | **required** | `true` attaches acceptance ratios, cycle lengths and changed-node counts to the cycle-walk proposal, and district counts to the BUD walk (below); they are written alongside each recorded plan. |
 | `writer_stats` | array of strings | `[]` | Observables recorded with every plan — see [Observables you can record](#observables-you-can-record). Read from `[run]`; also accepted in `[plans]` for older configs. |
 | `compress` | string | *none* | Appended to `.jsonl` as an extension. `"gz"` writes `.jsonl.gz` (gzip); omit the key for plain `.jsonl`. |
 | `output_districting` | boolean | `true` | `false` drops the per-map node→district assignment, leaving only the recorded statistics. Much smaller files, but the plans themselves are gone — and a run cannot be extended from them. |
@@ -450,6 +451,12 @@ Rules worth knowing:
 | `save_checkpoint` | boolean | `false` | Save the chain's final state to `<atlas>.checkpoint.json` when the run finishes — see [Restarting from a checkpoint](#restarting-from-a-checkpoint). |
 | `checkpoint_tag` | string | *none* | Names the checkpoint `<atlas>.<tag>.checkpoint.json`, and turns `save_checkpoint` on unless that is set to `false`. Letters, digits, `_ - + .` only. |
 | `blas_threads` | integer | `0` | `0` leaves BLAS alone; a positive value pins BLAS threads. The spanning-forest log-determinant is BLAS-bound, so this can speed a single serial chain on large-district graphs. |
+
+For the BUD walk the record `(bud_walk,BudDistrictCountDiagnostic)` holds two tables,
+`proposed` and `accepted`, of `[k, j, count]` rows covering the steps since the previous
+recorded plan. `k` is the number of districts on the cycle (1 for a move inside one
+district) and `j` the number whose node sets differ under the proposed plan; `j = -1`
+means no plan was proposed (no valid cut, or a constraint failed).
 
 ## Energies you can name
 

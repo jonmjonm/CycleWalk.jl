@@ -176,6 +176,34 @@ end
     @test all(0.0 .<= avg_swap.data_vec .<= 1.0)
 end
 
+@testset "BUD district counts, proposed and accepted" begin
+    partition, constraints, rng = fresh_partition(70708)
+    bud = build_bud_walk(constraints)
+    run_diagnostics = RunDiagnostics()
+    push_diagnostic!(run_diagnostics, bud, BudDistrictCountDiagnostic())
+
+    nsteps = 2000
+    run_metropolis_hastings!(partition, bud, Measure(), nsteps, rng;
+                             run_diagnostics=run_diagnostics, output_freq=10_000)
+
+    tables = run_diagnostics[bud][2][BudDistrictCountDiagnostic].data_vec
+    proposed = Dict((r[1], r[2]) => r[3] for r in tables["proposed"])
+    accepted = Dict((r[1], r[2]) => r[3] for r in tables["accepted"])
+    @test sum(values(proposed)) == nsteps
+    @test all(n <= proposed[key] for (key, n) in accepted)
+    @test all(1 <= k <= 4 && -1 <= j <= k for (k, j) in keys(proposed))
+    # internal moves are always accepted; missing plans never are
+    @test accepted[(1, 0)] == proposed[(1, 0)]
+    @test !any(j == -1 for (_, j) in keys(accepted))
+    @test any(j >= 2 for (_, j) in keys(accepted))
+
+    # the diagnostic draws no random numbers
+    other, constraints2, rng2 = fresh_partition(70708)
+    run_metropolis_hastings!(other, build_bud_walk(constraints2), Measure(), nsteps,
+                             rng2)
+    @test other.node_to_dist == partition.node_to_dist
+end
+
 # --- Known-broken exported API ----------------------------------------------
 # These exported functions currently throw `UndefVarError` because they reference
 # an undefined `LiftedTreeWalk` module (the geometry observables) or an undefined

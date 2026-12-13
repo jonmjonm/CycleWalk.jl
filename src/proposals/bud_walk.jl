@@ -1000,8 +1000,12 @@ function bud_walk!(
                                forbidden_edges=keys(tree_data.slot_of))
     d1 = partition.node_to_dist[edge[1]]
     d2 = partition.node_to_dist[edge[2]]
-    d1 == d2 && return internal_forest_walk!(partition, rng; 
-                                             diagnostics=diagnostics, edge=edge)
+    if d1 == d2
+        # applied here and returned as (0, nothing), so it counts as accepted here
+        record_bud_proposal!(diagnostics, 1, 0; accepted=true)
+        return internal_forest_walk!(partition, rng;
+                                     diagnostics=diagnostics, edge=edge)
+    end
 
     quotient_districts, quotient_slots = quotient_tree_path(tree_data, d1, d2)
     quotient_path = [QuotientPathVertex(d) for d in quotient_districts]
@@ -1026,6 +1030,7 @@ function bud_walk!(
     if new_edge_cuts === nothing
         cut_cross_district_edges!(partition, quotient_path, 
                                   specified_cross_edges)
+        record_bud_proposal!(diagnostics, dists_in_cycle, -1; accepted=false)
         return 0, nothing
     end
     (cut_e, new_marked_edges), log_prob_forward_mark = new_edge_cuts
@@ -1060,6 +1065,7 @@ function bud_walk!(
 
     if length(links) == 0
         if isempty(marked_change[1])  # same tree and forest: nothing moves
+            record_bud_proposal!(diagnostics, dists_in_cycle, 0; accepted=true)
             cut_cross_district_edges!(partition, quotient_path,
                                       specified_cross_edges)
             return 0, nothing
@@ -1080,6 +1086,7 @@ function bud_walk!(
                         same_cross_d_edg, false; marked_change=marked_change)
         cut_cross_district_edges!(partition, quotient_path,
                                   specified_cross_edges)
+        record_bud_proposal!(diagnostics, dists_in_cycle, 0)
         return exp(log_p), update
     end
     
@@ -1090,7 +1097,15 @@ function bud_walk!(
         cycle_weights=cycle_weights)
 
     cut_cross_district_edges!(partition, quotient_path, specified_cross_edges)
-    update === nothing && return 0, nothing
+    if update === nothing
+        record_bud_proposal!(diagnostics, dists_in_cycle, -1; accepted=false)
+        return 0, nothing
+    end
+    # counting scans every node, so only when the diagnostic is on
+    if diagnostics !== nothing && haskey(diagnostics, BudDistrictCountDiagnostic)
+        record_bud_proposal!(diagnostics, dists_in_cycle,
+                             count_changed_districts(partition))
+    end
     return exp(log_p), update
 end
 

@@ -565,7 +565,7 @@ if mode == :rewrite
     close(copy_io)
 end
 
-run_diagnostics = build_run_diagnostics(p, main_walk)
+run_diagnostics = build_run_diagnostics(p, proposal, main_walk)
 
 run_walk!(p, partition, proposal, measure, (first_step, final_step), rng,
           writer=writer, output_freq=outfreq,

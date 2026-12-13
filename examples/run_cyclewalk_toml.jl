@@ -59,7 +59,7 @@ for stat in writer_stats
     push_writer!(writer, fnct)
 end
 
-run_diagnostics = build_run_diagnostics(derived_params, main_walk)
+run_diagnostics = build_run_diagnostics(derived_params, proposal, main_walk)
 
 walk_title = Dict("bud" => "the BUD walk", "cycle_walk" => "CycleWalk",
                   "cycle_bud" => "CycleWalk mixed with the BUD walk")[walk]
