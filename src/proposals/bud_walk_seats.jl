@@ -82,10 +82,11 @@ at boundary `p` is the total weight of the ways to split nodes `1..p` into the
 districts `state` counts, a way weighted by the product of the inverse edge weights
 of its cuts (including the cut at `p` when `p < m`). A state is stored only on the
 band `lo[state]:hi[state]` of boundaries whose population before and after can come
-from its seats and the remaining seats.
+from its seats and the remaining seats. `S` is a `Vector`, or for a cycle opened at an
+edge a [`ShiftedPrefix`](@ref).
 """
-struct SeatedCutTable
-    S::Vector{Float64}
+struct SeatedCutTable{V<:AbstractVector{Float64}}
+    S::V
     W::Vector{Vector{Float64}}
     lo::Vector{Int}
     hi::Vector{Int}
@@ -116,6 +117,21 @@ function build_seated_cut_table(
     for i in 1:m
         S[i+1] = S[i] + node_pops[i]
     end
+    return build_seated_cut_table_from_prefix(S, inv_edge_weights, cls)
+end
+
+"""
+    build_seated_cut_table_from_prefix(S, inv_edge_weights, cls)
+
+[`build_seated_cut_table`](@ref) from the path's prefix sums `S` (`S[p+1]` the
+population of nodes `1..p`, `S[1] == 0`) instead of its node populations.
+"""
+function build_seated_cut_table_from_prefix(
+    S::AbstractVector{Float64},
+    inv_edge_weights::AbstractVector{<:Real},
+    cls::SeatClasses,
+)::SeatedCutTable
+    m = length(S) - 1
     total = S[m+1]
     k = cls.districts
     nstates = cls.nstates
@@ -163,22 +179,15 @@ function build_seated_cut_table(
 end
 
 """
-    rotated_seated_cut_table(node_pops, inv_w, e, cls)
+    rotated_seated_cut_table(cycle::DoubledCycle, e, cls)
 
 [`build_seated_cut_table`](@ref) for the cycle cut open at edge `e`: the path starts
-at cycle node `mod1(e+1, m)`, and path edge `c` is cycle edge `mod1(e+c, m)`.
+at cycle node `mod1(e+1, m)`, and path edge `c` is cycle edge `mod1(e+c, m)`. The
+path is read from the [`DoubledCycle`](@ref) without copying it.
 """
-function rotated_seated_cut_table(
-    node_pops::AbstractVector{<:Real},
-    inv_w::AbstractVector{<:Real},
-    e::Int,
-    cls::SeatClasses,
-)::SeatedCutTable
-    m = length(node_pops)
-    rot_pops = [node_pops[mod1(e + r, m)] for r in 1:m]
-    rot_inv_w = [inv_w[mod1(e + c, m)] for c in 1:(m-1)]
-    return build_seated_cut_table(rot_pops, rot_inv_w, cls)
-end
+rotated_seated_cut_table(cycle::DoubledCycle, e::Int, cls::SeatClasses) =
+    build_seated_cut_table_from_prefix(opened_prefix(cycle, e), opened_inv_w(cycle, e),
+                                       cls)
 
 """
     select_next_seated_cut(tab, q, state, rng)

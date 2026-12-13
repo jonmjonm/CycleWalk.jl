@@ -296,6 +296,7 @@ include("./io/writer.jl")
 
 include("./proposals/lifted_tree_cycle_walk.jl")
 include("./proposals/internal_forest_walk.jl")
+include("./proposals/opened_cycle.jl")
 include("./proposals/bud_walk_seats.jl")
 include("./proposals/bud_walk.jl")
 include("./chains/chain.jl")

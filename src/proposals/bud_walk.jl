@@ -305,9 +305,10 @@ split nodes `1..p` into `t` valid districts, where a way is weighted by the
 product of the inverse edge weights of its interior cuts (including the cut at
 `p` when `p < m`). Row `t` is only stored on the band `lo[t+1]:hi[t+1]` of
 boundaries that can lie on a full segmentation; row `t` is column `t+1` of `W`.
+`S` is a `Vector`, or for a cycle opened at an edge a [`ShiftedPrefix`](@ref).
 """
-struct CutTable
-    S::Vector{Float64}
+struct CutTable{V<:AbstractVector{Float64}}
+    S::V
     W::Matrix{Float64}
     lo::Vector{Int}
     hi::Vector{Int}
@@ -346,6 +347,22 @@ function build_cut_table(
     for i in 1:m
         S[i+1] = S[i] + node_pops[i]
     end
+    return build_cut_table_from_prefix(S, inv_edge_weights, k, pop_bounds)
+end
+
+"""
+    build_cut_table_from_prefix(S, inv_edge_weights, k, pop_bounds)
+
+[`build_cut_table`](@ref) from the path's prefix sums `S` (`S[p+1]` the population
+of nodes `1..p`, `S[1] == 0`) instead of its node populations.
+"""
+function build_cut_table_from_prefix(
+    S::AbstractVector{Float64},
+    inv_edge_weights::AbstractVector{<:Real},
+    k::Int,
+    pop_bounds::Tuple{Float64,Float64}
+)::Union{Nothing, CutTable}
+    m = length(S) - 1
     total = S[m+1]
 
     min_pop, max_pop = pop_bounds
@@ -430,23 +447,22 @@ function select_next_cut(
 end
 
 """
-    rotated_cut_table(node_pops, inv_w, e, k, min_pop, max_pop)
+    rotated_cut_table(cycle::DoubledCycle, e, k, pop_bounds)
+    rotated_cut_table(node_pops, inv_w, e, k, pop_bounds)
 
 [`build_cut_table`](@ref) for the cycle cut open at edge `e`: the path starts at
-cycle node `mod1(e+1, m)`, and path edge `c` is cycle edge `mod1(e+c, m)`.
+cycle node `mod1(e+1, m)`, and path edge `c` is cycle edge `mod1(e+c, m)`. The path
+is read from the [`DoubledCycle`](@ref) without copying it; the second form builds
+the `DoubledCycle` of a cycle given by its node populations and inverse edge weights.
 """
-function rotated_cut_table(
-    node_pops::AbstractVector{<:Real},
-    inv_w::AbstractVector{<:Real},
-    e::Int,
-    k::Int,
-    pop_bounds::Tuple{Float64,Float64}
-)
-    m = length(node_pops)
-    rot_pops = [node_pops[mod1(e + r, m)] for r in 1:m]
-    rot_inv_w = [inv_w[mod1(e + c, m)] for c in 1:(m-1)]
-    return build_cut_table(rot_pops, rot_inv_w, k, pop_bounds)
-end
+rotated_cut_table(cycle::DoubledCycle, e::Int, k::Int,
+                  pop_bounds::Tuple{Float64,Float64}) =
+    build_cut_table_from_prefix(opened_prefix(cycle, e), opened_inv_w(cycle, e), k,
+                                pop_bounds)
+
+rotated_cut_table(node_pops::AbstractVector{<:Real}, inv_w::AbstractVector{<:Real},
+                  e::Int, k::Int, pop_bounds::Tuple{Float64,Float64}) =
+    rotated_cut_table(DoubledCycle(node_pops, inv_w), e, k, pop_bounds)
 
 """
     CycleCutData(node_pops, edge_weights, candidate_edges, districts, pop_bounds)
@@ -467,10 +483,13 @@ With `seat_classes` (a [`SeatClasses`](@ref), for a cycle through districts of
 different seat counts) `min_pop` and `max_pop` are the bounds of one seat, and a
 valid collection gives each arc the seat count of one of the cycle's districts, in
 any order (see [`build_seated_cut_table`](@ref)).
+
+`cycle` is the [`DoubledCycle`](@ref) the DP tables read each opened path from.
 """
 struct CycleCutData
     node_pops::Vector{Float64}
     inv_w::Vector{Float64}
+    cycle::DoubledCycle
     cummulant::Vector{Float64}
     districts::Int
     path_len::Int
@@ -494,28 +513,26 @@ function CycleCutData(
     @assert m >= 2 && districts >= 2
     pops = Float64.(node_pops)
     inv_w = [1.0 / w for w in edge_weights]
-
-    cummulant = zeros(Float64, m + 1)
-    for i in 1:m
-        cummulant[i+1] = cummulant[i] + pops[i]
-    end
+    cycle = DoubledCycle(pops, inv_w)
+    # the cycle's own prefix sums are the first m+1 of the doubled cycle's
+    cummulant = cycle.pre[1:(m+1)]
 
     Z = zeros(Float64, m)
     feasible = Int[]
-    cycle_cut_weights!(Z, feasible, pops, inv_w, candidate_edges, districts,
-                       pop_bounds, seat_classes)
+    cycle_cut_weights!(Z, feasible, cycle, candidate_edges, districts, pop_bounds,
+                       seat_classes)
     D = sum(inv_w[e] * Z[e] for e in feasible; init=0.0)
 
-    return CycleCutData(pops, inv_w, cummulant, districts, m, pop_bounds[1],
+    return CycleCutData(pops, inv_w, cycle, cummulant, districts, m, pop_bounds[1],
                         pop_bounds[2], Z, feasible, D, seat_classes)
 end
 
 # Z[e] for each candidate first edge e, and the feasible ones (Z[e] > 0)
-function cycle_cut_weights!(Z, feasible, pops, inv_w, candidate_edges, districts,
-                            pop_bounds, ::Nothing)
-    m = length(pops)
+function cycle_cut_weights!(Z, feasible, cycle::DoubledCycle, candidate_edges,
+                            districts, pop_bounds, ::Nothing)
+    m = cycle.m
     for e in candidate_edges
-        dptable = rotated_cut_table(pops, inv_w, e, districts, pop_bounds)
+        dptable = rotated_cut_table(cycle, e, districts, pop_bounds)
         dptable === nothing && continue
         Z[e] = table_weight(dptable, districts, m)
         Z[e] > 0 && push!(feasible, e)
@@ -523,11 +540,11 @@ function cycle_cut_weights!(Z, feasible, pops, inv_w, candidate_edges, districts
     return nothing
 end
 
-function cycle_cut_weights!(Z, feasible, pops, inv_w, candidate_edges, districts,
-                            pop_bounds, cls::SeatClasses)
-    m = length(pops)
+function cycle_cut_weights!(Z, feasible, cycle::DoubledCycle, candidate_edges,
+                            districts, pop_bounds, cls::SeatClasses)
+    m = cycle.m
     for e in candidate_edges
-        tab = rotated_seated_cut_table(pops, inv_w, e, cls)
+        tab = rotated_seated_cut_table(cycle, e, cls)
         Z[e] = table_weight(tab, cls.nstates, m)
         Z[e] > 0 && push!(feasible, e)
     end
@@ -677,8 +694,7 @@ end
 # at `e`, and the log-probability of the walk.
 function walk_back_cuts(cut_data::CycleCutData, ::Nothing, e::Int,
                         rng::AbstractRNG)
-    dptab = rotated_cut_table(cut_data.node_pops, cut_data.inv_w, e,
-                              cut_data.districts,
+    dptab = rotated_cut_table(cut_data.cycle, e, cut_data.districts,
                               (cut_data.min_pop, cut_data.max_pop))
     @assert dptab !== nothing
     marked_edges = Int[]
@@ -698,7 +714,7 @@ end
 
 function walk_back_cuts(cut_data::CycleCutData, cls::SeatClasses, e::Int,
                         rng::AbstractRNG)
-    tab = rotated_seated_cut_table(cut_data.node_pops, cut_data.inv_w, e, cls)
+    tab = rotated_seated_cut_table(cut_data.cycle, e, cls)
     marked_edges = Int[]
     cur_ind = cut_data.path_len
     state = cls.nstates
