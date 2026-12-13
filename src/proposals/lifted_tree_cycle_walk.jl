@@ -221,6 +221,28 @@ function find_cuttable_edge_pairs(
     partition::LinkCutPartition,
     constraints::Constraints
 ) where U <: Real
+    # concrete Float64 locals: the constraint's min_pop/max_pop fields are
+    # abstract `Real`, which would make every `min_pop <= pop1` a dynamic call
+    # that boxes pop1. For integer bounds the Float64 value is identical.
+    min_pop::Float64 = constraints.population_constraint.min_pop
+    max_pop::Float64 = constraints.population_constraint.max_pop
+    return find_cuttable_edge_pairs(cycle_weights, initial_cut_index,
+                                    min_pop, max_pop)
+end
+
+"""
+    find_cuttable_edge_pairs(cycle_weights, initial_cut_index, min_pop, max_pop)
+
+[`find_cuttable_edge_pairs`](@ref) with explicit bounds: both segments must lie in
+`[min_pop, max_pop]`. Multi-member districts with equal seat counts `s` call it with
+the window `s * [min_pop, max_pop]`.
+"""
+function find_cuttable_edge_pairs(
+    cycle_weights::Vector{U},
+    initial_cut_index::Int,
+    min_pop::Float64,
+    max_pop::Float64
+) where U <: Real
     path_length = length(cycle_weights)
     # Prefix sums so each segment population is an O(1) difference, instead of an
     # O(path) `sum(@view ...)` recomputed for every (cut1,cut2) pair (which was
@@ -232,11 +254,6 @@ function find_cuttable_edge_pairs(
         pre[i + 1] = pre[i] + cycle_weights[i]
     end
     totpop_uv = pre[path_length + 1]
-    # concrete Float64 locals: the constraint's min_pop/max_pop fields are
-    # abstract `Real`, which would make every `min_pop <= pop1` a dynamic call
-    # that boxes pop1. For integer bounds the Float64 value is identical.
-    min_pop::Float64 = constraints.population_constraint.min_pop
-    max_pop::Float64 = constraints.population_constraint.max_pop
     possible_pairs = Set{Tuple{Int,Int}}()
 
     ### find valid cut with smallest index when paired with u1,v1
@@ -262,6 +279,54 @@ function find_cuttable_edge_pairs(
     end
     # don't consider the previous cut
     delete!(possible_pairs, (1, initial_cut_index)) 
+    return possible_pairs
+end
+
+"""
+    find_cuttable_edge_pairs_mixed(cycle_weights, initial_cut_index, bounds_u, bounds_v)
+
+Cut pairs for two districts with *different* seat counts, whose population windows
+are `bounds_u` (the district on the `u` arm, cycle positions `1:initial_cut_index`)
+and `bounds_v`. A pair `(cut1, cut2)` is valid when its segment
+`cycle_weights[cut1:cut2]` lies in one window and the rest of the cycle in the
+other, in either arrangement: after the split there is again one district of each
+size, wherever on the cycle it falls. The current cut `(1, initial_cut_index)` is
+excluded, as in [`find_cuttable_edge_pairs`](@ref).
+
+The two windows are disjoint, so no pair is valid in both arrangements. For a fixed
+`cut1` the segment population grows with `cut2`, so each arrangement's valid `cut2`
+form one run, located by binary search on the prefix sums.
+"""
+function find_cuttable_edge_pairs_mixed(
+    cycle_weights::Vector{U},
+    initial_cut_index::Int,
+    bounds_u::Tuple{Float64, Float64},
+    bounds_v::Tuple{Float64, Float64},
+) where U <: Real
+    m = length(cycle_weights)
+    pre = Vector{Float64}(undef, m + 1)
+    pre[1] = 0.0
+    @inbounds for i in 1:m
+        pre[i + 1] = pre[i] + cycle_weights[i]
+    end
+    total = pre[m + 1]
+    possible_pairs = Set{Tuple{Int,Int}}()
+    for (seg, rest) in ((bounds_u, bounds_v), (bounds_v, bounds_u))
+        for cut1 in 1:m
+            base = pre[cut1]
+            # segment pre[j] - base in `seg` and complement total - (pre[j] - base)
+            # in `rest`, for j = cut2 + 1 in cut1+1:m
+            lo = base + max(seg[1], total - rest[2])
+            hi = base + min(seg[2], total - rest[1])
+            lo > hi && continue
+            jlo = max(searchsortedfirst(pre, lo), cut1 + 1)
+            jhi = min(searchsortedlast(pre, hi), m)
+            for j in jlo:jhi
+                push!(possible_pairs, (cut1, j - 1))
+            end
+        end
+    end
+    delete!(possible_pairs, (1, initial_cut_index))
     return possible_pairs
 end
 
@@ -557,6 +622,98 @@ function swap_assignment_check(
 end
 
 """
+    seat_swap_check(path_ind, edge_inds, cycle_weights, old_seats, bounds_u, seats_u,
+                    seats_v)::Bool
+
+Label rule for two districts with different seat counts: each label keeps its seat
+count, so the piece in the `seats_u` window (`bounds_u`) takes the label that has
+`seats_u` seats. Returns the `swap_link11` flag of
+[`find_proposal_prob_ratio!`](@ref): `true` when the link-11 vertex (cycle position
+`path_ind`, whose district has `old_seats` seats) ends up in the piece of the other
+size, so it must change label. Replaces [`swap_assignment_check`](@ref)'s overlap
+rule, which is kept for districts with equal seat counts.
+"""
+function seat_swap_check(
+    path_ind::Int,
+    edge_inds::Tuple{Int,Int},
+    cycle_weights::Vector{Float64},
+    old_seats::Int,
+    bounds_u::Tuple{Float64,Float64},
+    seats_u::Int,
+    seats_v::Int,
+)::Bool
+    segment = sum(@view cycle_weights[edge_inds[1]:edge_inds[2]])
+    in_segment = edge_inds[1] <= path_ind <= edge_inds[2]
+    piece_pop = in_segment ? segment : sum(cycle_weights) - segment
+    new_seats = bounds_u[1] <= piece_pop <= bounds_u[2] ? seats_u : seats_v
+    return new_seats != old_seats
+end
+
+"""
+    cut_pairs_and_seat_rule(cycle_weights, uPath, vPath, partition, constraints, seats)
+
+The valid cut pairs of a two-tree cycle and the label rule to apply to the chosen
+one. Dispatches on `seats` so that single-member runs (`seats::Nothing`) compile to
+the plain [`find_cuttable_edge_pairs`](@ref) and overlap labelling with no seat
+branches. With a seat vector, districts with equal seat counts `s` use the same
+search with the window `s * [min_pop, max_pop]` and the overlap rule; districts with
+different seat counts use [`find_cuttable_edge_pairs_mixed`](@ref) and return
+`(seats, bounds_u, seats_u, seats_v)` as the rule for [`seat_swap_check`](@ref).
+"""
+@inline function cut_pairs_and_seat_rule(
+    cycle_weights::Vector{Float64},
+    uPath::Vector{<:Node},
+    vPath::Vector{<:Node},
+    partition::LinkCutPartition,
+    constraints::Constraints,
+    ::Nothing,
+)
+    return find_cuttable_edge_pairs(cycle_weights, length(uPath), partition,
+                                    constraints), nothing
+end
+
+function cut_pairs_and_seat_rule(
+    cycle_weights::Vector{Float64},
+    uPath::Vector{<:Node},
+    vPath::Vector{<:Node},
+    partition::LinkCutPartition,
+    constraints::Constraints,
+    seats::Vector{Int},
+)
+    seats_u = seats[partition.node_to_dist[uPath[1].vertex]]
+    seats_v = seats[partition.node_to_dist[vPath[1].vertex]]
+    pc = constraints.population_constraint
+    bounds_u = seat_pop_bounds(pc, seats_u)
+    if seats_u == seats_v
+        return find_cuttable_edge_pairs(cycle_weights, length(uPath),
+                                        bounds_u...), nothing
+    end
+    pairs = find_cuttable_edge_pairs_mixed(cycle_weights, length(uPath), bounds_u,
+                                           seat_pop_bounds(pc, seats_v))
+    return pairs, (seats, bounds_u, seats_u, seats_v)
+end
+
+"""
+    link11_swap(seat_rule, path_ind_l11, edge_inds, uPath, vPath, cycle_weights,
+                partition, l11_vertex)::Bool
+
+The `swap_link11` flag for the chosen cut: the overlap rule
+([`swap_assignment_check`](@ref)) when `seat_rule === nothing`, otherwise the
+seat rule ([`seat_swap_check`](@ref)) for districts with different seat counts.
+"""
+@inline link11_swap(::Nothing, path_ind_l11, edge_inds, uPath, vPath, cycle_weights,
+                    partition, l11_vertex) =
+    swap_assignment_check(path_ind_l11, edge_inds, uPath, vPath, cycle_weights)
+
+@inline function link11_swap(seat_rule::Tuple, path_ind_l11, edge_inds, uPath, vPath,
+                             cycle_weights, partition, l11_vertex)
+    seats, bounds_u, seats_u, seats_v = seat_rule
+    return seat_swap_check(path_ind_l11, edge_inds, cycle_weights,
+                           seats[partition.node_to_dist[l11_vertex]],
+                           bounds_u, seats_u, seats_v)
+end
+
+"""
     lifted_tree_cycle_walk!(partition, constraints, rng; diagnostics=nothing)
 
 Perform one 2-tree (lifted) cycle-walk proposal. Pick a random adjacent district
@@ -583,8 +740,10 @@ function lifted_tree_cycle_walk!(
     uPath, vPath = get_paths!(partition, edge_pair)
     cycle_weights = get_collapsed_cycle_weights(uPath, vPath, partition)
 
-    edge_pair_inds = find_cuttable_edge_pairs(cycle_weights, length(uPath), 
-                                              partition, constraints)
+    edge_pair_inds, seat_rule = cut_pairs_and_seat_rule(cycle_weights, uPath,
+                                                        vPath, partition,
+                                                        constraints,
+                                                        constraints.seats)
     if length(edge_pair_inds) == 0
         evert!(partition.lct.nodes[partition.district_roots[distPair[1]]])
         evert!(partition.lct.nodes[partition.district_roots[distPair[2]]])
@@ -621,8 +780,8 @@ function lifted_tree_cycle_walk!(
                           graph.weights[src(edge_pair[2]), dst(edge_pair[2])])
 
     path_ind_l11 = get_link_path_ind(links[1][1], uPath, vPath)
-    swap_link11 = swap_assignment_check(path_ind_l11, edge_inds, uPath, vPath, 
-                                        cycle_weights)
+    swap_link11 = link11_swap(seat_rule, path_ind_l11, edge_inds, uPath, vPath,
+                              cycle_weights, partition, links[1][1])
 
     p, update = find_proposal_prob_ratio!(partition, distPair, links, cuts, 
                                           cum_edge_weight_product[end],
@@ -654,8 +813,7 @@ closure is what gets passed (often in a weighted mixture) to
 function build_lifted_tree_cycle_walk(
     constraints::Constraints
 )
-    has_district_seats(constraints) && throw(ArgumentError(
-        "the two-tree cycle walk does not yet support multi-member districts"))
+    has_district_seats(constraints) && check_seat_windows_disjoint(constraints)
     f(p::LinkCutPartition, 
       r::AbstractRNG; 
       diagnostics::Union{Nothing, ProposalDiagnostics}=nothing) =

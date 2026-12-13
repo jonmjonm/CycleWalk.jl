@@ -162,6 +162,7 @@ tests = [
     "test_two_tree_fraction", # uses helpers from the bud walk and polsby_popper cases
     "test_constraints",
     "test_district_seats",
+    "test_district_seats_cycle_walk",
     "test_budgeted_region_constraint",
     "test_budgeted_region_mfr_translation",
     ]
