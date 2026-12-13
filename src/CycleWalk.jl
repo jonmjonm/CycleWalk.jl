@@ -15,6 +15,7 @@ import Combinatorics
 using Dates
 using AtlasIO
 using TOML
+using SHA: sha256
 using LinkCutTreesAugmented:
     Node,
     LinkCutTree,
@@ -128,6 +129,14 @@ export AbstractGraph,
     stamp_execution_metadata!,
     collect_included_sources,
     write_header!,
+
+    # checkpoints
+    Checkpoint,
+    checkpoint_path,
+    save_checkpoint,
+    load_checkpoint,
+    restore_partition,
+    restore_rng,
 
     # mcmc
     run_metropolis_hastings!,
@@ -285,6 +294,7 @@ include("./proposals/internal_forest_walk.jl")
 include("./proposals/bud_walk.jl")
 include("./chains/chain.jl")
 include("./chains/mcmc.jl")
+include("./chains/mixed_walk.jl")
 include("./chains/anneal_path.jl")
 include("./chains/annealed_importance_sampling.jl")
 include("./chains/annealed_smc.jl")
@@ -293,6 +303,8 @@ include("./chains/pt_backends.jl")
 include("./chains/parallel_tempering.jl")
 include("./chains/pt_heat_bath.jl")
 include("./io/run_metadata.jl")
+include("./io/checkpoint.jl")
+include("./io/atlas_check.jl")
 
 # include("./parallel_tempering_multiprocessing.jl")
 end # module
