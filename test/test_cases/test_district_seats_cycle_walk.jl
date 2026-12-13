@@ -157,22 +157,22 @@ for (lo, hi) in ((4, 4), (3, 5))
     forest_measure = Measure()
     push_energy!(forest_measure, get_log_spanning_forests, 1.0)
     for (gamma, measure) in ((0.0, Measure()), (1.0, forest_measure))
-        name = "seats [2,1,1], per-seat bounds ($lo, $hi), gamma=$gamma"
-        @testset "$name" begin
+        case_name = "seats [2,1,1], per-seat bounds ($lo, $hi), gamma=$gamma"
+        @testset "$case_name" begin
             samples, valid = seat_chain(constraints, measure)
             # every visited plan keeps each label's seat count
             @test valid
             @test mc_matches(samples, seat_cut_edges,
                              seat_exact(plans, seat_cut_edges; gamma=gamma);
-                             label="$name cut edges")
+                             label="$case_name cut edges")
             size_A(a) = count(==(1), a)
             @test mc_matches(samples, size_A, seat_exact(plans, size_A; gamma=gamma);
-                             label="$name 2-seat size")
+                             label="$case_name 2-seat size")
             # where the 2-seat district sits: each node's chance of being in it
             for v in 1:seat_n
                 in_A(a) = a[v] == 1
                 @test mc_matches(samples, in_A, seat_exact(plans, in_A; gamma=gamma);
-                                 label="$name node $v in the 2-seat district")
+                                 label="$case_name node $v in the 2-seat district")
             end
         end
     end

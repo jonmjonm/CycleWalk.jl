@@ -20,8 +20,8 @@ _describe(energies) = isempty(energies) ? "no energies" :
 
 Compare a run with the one recorded in the header of `atlas`, the path of an Atlas file
 or its header parameters, and describe each difference in the energies and their
-weights, the number of districts and the population bounds. An empty result means that
-none was found.
+weights, the number of districts, the population bounds and the seats of each district
+(see [`set_district_seats!`](@ref)). An empty result means that none was found.
 
 The header does not record the map, its edge weights, other constraints or the settings
 inside an energy, so an empty result does not prove that two runs are the same. This
@@ -58,6 +58,13 @@ function atlas_mismatches(
     old_bounds = [Int(x) for x in header["population bounds"]]
     old_bounds == bounds || push!(problems,
         "population bounds: the atlas has $old_bounds; this run has $bounds")
+
+    # absent from atlases of single-member runs, and from those written before seats
+    recorded_seats = get(header, "district seats", nothing)
+    recorded_seats === nothing || (recorded_seats = Int[Int(s) for s in recorded_seats])
+    recorded_seats == constraints.seats || push!(problems,
+        "district seats: the atlas has $(something(recorded_seats, "none")); " *
+        "this run has $(something(constraints.seats, "none"))")
     return problems
 end
 

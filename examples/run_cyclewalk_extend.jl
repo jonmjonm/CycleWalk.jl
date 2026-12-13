@@ -415,13 +415,15 @@ raw_steps || (ad_param["burn_in_cycle_walk_steps"] = burn_in_length)
 # ---------------------------------------------------------------------------------
 base_graph, graph = build_run_graph(params, p)
 
-constraints = initialize_constraints()
-add_constraint!(constraints, PopulationConstraint(graph, num_dists, pop_dev))
+# the population constraint, per seat, and the seat vector of a multi-member run
+constraints = build_run_constraints(graph, p)
 
 if checkpoint !== nothing
     rng = chosen_seed === nothing ? restore_rng(checkpoint) :
           PCG.PCGStateOneseq(UInt64, chosen_seed)
-    partition = restore_partition(checkpoint, graph; graph_file=pctGraphPath)
+    # refuses a checkpoint saved with other seats than the config's
+    partition = restore_partition(checkpoint, graph; graph_file=pctGraphPath,
+                                  district_seats=p.district_seats)
     partition.num_dists == num_dists ||
         error("the checkpoint has $(partition.num_dists) districts but the config " *
               "asks for $num_dists")
@@ -440,6 +442,13 @@ else
     # labels the parent recorded: district d in this segment is then the same district d
     # the parent wrote out.
     relabel_districts!(partition, seed_assignment)
+    # Each label keeps its seat count for the whole chain, so the last map's district d
+    # must fit the seats the config gives d.
+    p.district_seats === nothing ||
+        satisfies_constraints(partition, constraints; check_population=true) ||
+        error("the atlas' last map does not fit plans.district_seats = " *
+              "$(p.district_seats): some district's population is outside the window " *
+              "of its seats")
 end
 proposal, main_walk = build_run_proposal(p, constraints)
 
@@ -594,6 +603,7 @@ if checkpoint_out !== nothing
     save_checkpoint(checkpoint_out, partition, rng; step=final_step, proposal=proposal,
                     graph_file=pctGraphPath,
                     config=sprint(TOML.print, params),
+                    district_seats=p.district_seats,
                     metadata=Dict{String, Any}(
                         "atlas"                => basename(output_file_path),
                         "atlas_date"           => mode == :append ?

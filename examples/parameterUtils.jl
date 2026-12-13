@@ -44,7 +44,12 @@ function derive_params(
     cycle_walk_out_freq = get(params["run"], "cycle_walk_out_freq", nothing)
     edge_weights = edge_weight_settings(params["plans"])
     @unpack map_directory, map_file = params["plans"]
-    @unpack num_dists, pop_dev = params["plans"]
+    @unpack pop_dev = params["plans"]
+    # num_dists is the number of districts and num_seats the number of
+    # representatives: equal unless [plans] district_seats makes some districts
+    # multi-member
+    district_seats, num_dists, num_seats = plan_district_seats(params["plans"])
+    initial_plan = initial_plan_path(params["plans"])
     @unpack node_data, pop_col, geo_units = params["plans"]
 
     # optional parameters (absent keys take defaults)
@@ -57,6 +62,8 @@ function derive_params(
     # the one in front of the Polsby-Popper score — so read them off the measure
     # rather than out of a config key, which could say something the measure does not
     # (they tag the atlas name, and that tag has to be true).
+    district_seats === nothing ||
+        refuse_with_district_seats(walk, measure_specs)
     gamma      = energy_weight(measure_specs, "get_log_spanning_forests",
                                measure_params)
     iso_weight = energy_weight(measure_specs, "get_isoperimetric_score",
@@ -98,6 +105,7 @@ function derive_params(
     else
         atlasName *= "_cyclewalkVS_2treeCycleWalk_"*string(two_cycle_walk_frac)
     end
+    district_seats === nothing || (atlasName *= "_seats"*join(district_seats, "-"))
     if edge_weights !== nothing
         atlasName *= "_edge"*edge_weights.column*string(edge_weights.cross_scale)
         gamma == 1 && @warn "[plans.edge_weights] has no effect on which plans are " *
@@ -152,6 +160,7 @@ function derive_params(
     return (; gamma, iso_weight, cycle_walk_steps, two_cycle_walk_frac,
             outputDirectory, atlasNameBase, thread_id, cycle_walk_out_freq,
             map_directory, map_file, num_dists, pop_dev, node_data, pop_col,
+            district_seats, num_seats, initial_plan,
             geo_units, measure_scores, measure_specs, measure_params, writer_stats,
             area_col, node_border_col,
             edge_perimeter_col, compress, output_districting, io_mode,
@@ -162,6 +171,191 @@ function derive_params(
             bud_share=get(walk_settings, :bud_share, nothing),
             bud_block=get(walk_settings, :bud_block, nothing),
             ad_param)
+end
+
+# ---------------------------------------------------------------------------------
+# Multi-member districts ([plans] district_seats) and supplied starting plans
+# ([plans] initial_plan).
+# ---------------------------------------------------------------------------------
+"""
+    plan_district_seats(plans) -> (district_seats, num_dists, num_seats)
+
+Read `[plans] district_seats`, the seat count of each district, and `num_dists`. Without
+`district_seats` every district has one seat: `district_seats` is `nothing` and
+`num_dists` is required. With it, `num_dists` is `length(district_seats)` and
+`num_seats` (the number of representatives) is `sum(district_seats)`; `num_dists` may
+then be left out, or be either of these, so that a config written for single-member
+districts can be given seats with `--set plans.district_seats=[...]` alone.
+"""
+function plan_district_seats(plans::AbstractDict)
+    raw = get(plans, "district_seats", nothing)
+    given = get(plans, "num_dists", nothing)
+    if raw === nothing
+        given === nothing && error("[plans] needs num_dists (or district_seats)")
+        return nothing, Int(given), Int(given)
+    end
+    (raw isa AbstractVector && !isempty(raw) &&
+     all(s -> s isa Integer && s >= 1, raw)) || error(
+        "plans.district_seats must be a non-empty array of positive integers, " *
+        "got $(repr(raw))")
+    seats = Int[s for s in raw]
+    K, N = length(seats), sum(seats)
+    (given === nothing || given == K || given == N) || error(
+        "plans.num_dists = $given, but district_seats = $seats has $K districts " *
+        "and $N seats; leave num_dists out, or set it to one of these")
+    return seats, K, N
+end
+
+"""
+    initial_plan_path(plans) -> Union{String, Nothing}
+
+The path `[plans] initial_plan` names, given as a string or, like `map_directory`, as an
+array of path components; `nothing` when absent.
+"""
+function initial_plan_path(plans::AbstractDict)
+    raw = get(plans, "initial_plan", nothing)
+    raw === nothing && return nothing
+    raw isa AbstractString && return String(raw)
+    (raw isa AbstractVector && !isempty(raw) && all(x -> x isa AbstractString, raw)) ||
+        error("plans.initial_plan must be a path or an array of path components, " *
+              "got $(repr(raw))")
+    return joinpath(raw...)
+end
+
+# Energies that compare districts with an ideal district population, which a
+# multi-member district does not have (it has `s` times one).
+const ENERGIES_REFUSED_WITH_SEATS = ("build_coi_score", "build_mcd_score")
+
+"""
+    refuse_with_district_seats(walk, measure_specs)
+
+Stop a run with `district_seats` that asks for something multi-member districts do not
+support yet: a walk other than the cycle walk, or an energy that assumes every district
+has the same ideal population.
+"""
+function refuse_with_district_seats(walk, measure_specs)
+    walk == "cycle_walk" || error(
+        "plans.district_seats works only with the cycle walk for now; " *
+        "[mcmc] proposal = \"$walk\" does not support multi-member districts yet")
+    for spec in measure_specs
+        name = last(split(spec.name, '.'))
+        name in ENERGIES_REFUSED_WITH_SEATS || continue
+        error("the energy \"$(spec.name)\" assumes every district has the same " *
+              "ideal population, so it cannot be used with plans.district_seats")
+    end
+    return nothing
+end
+
+"""
+    refuse_plan_keys(params, runner)
+
+Stop `runner` (AIS, annealed SMC, parallel tempering) when the config sets
+`[plans] district_seats` or `initial_plan`, which only `run_cyclewalk_toml.jl` reads,
+rather than ignore them.
+"""
+function refuse_plan_keys(params::AbstractDict, runner::AbstractString)
+    for key in ("district_seats", "initial_plan")
+        haskey(params["plans"], key) && error(
+            "plans.$key is read only by run_cyclewalk_toml.jl; $runner does not " *
+            "support it yet")
+    end
+    return nothing
+end
+
+"""
+    read_plan_csv(path, node_col) -> Dict{Tuple{String}, Int}
+
+Read a districting plan from a CSV file with a header row naming a column `node_col`
+(the node names, e.g. the `geo_units` column) and a column `district` (each node's
+district label). Other columns are ignored. Fields may be double-quoted.
+"""
+function read_plan_csv(path::AbstractString, node_col::AbstractString)
+    isfile(path) || error("initial plan not found: $path")
+    lines = filter(l -> !isempty(strip(l)), readlines(path))
+    isempty(lines) && error("$path is empty")
+    header = csv_fields(lines[1])
+    ni = findfirst(==(node_col), header)
+    di = findfirst(==("district"), header)
+    (ni === nothing || di === nothing) && error(
+        "$path needs a header row with the columns \"$node_col\" and \"district\"; " *
+        "it has $(join(repr.(header), ", "))")
+    plan = Dict{Tuple{String}, Int}()
+    for (ln, line) in enumerate(lines[2:end])
+        fields = csv_fields(line)
+        length(fields) == length(header) || error(
+            "$path line $(ln+1) has $(length(fields)) fields; the header has " *
+            "$(length(header))")
+        key = (fields[ni],)
+        haskey(plan, key) && error("$path names node $(fields[ni]) twice")
+        d = tryparse(Int, strip(fields[di]))
+        d === nothing && error("$path line $(ln+1): district $(repr(fields[di])) " *
+                               "is not an integer")
+        plan[key] = d
+    end
+    return plan
+end
+
+# Split one CSV line into fields; a double-quoted field may hold commas and "" quotes.
+function csv_fields(line::AbstractString)
+    fields = String[]
+    buf = IOBuffer()
+    quoted = false
+    chars = collect(chomp(line))
+    i = 1
+    while i <= length(chars)
+        c = chars[i]
+        if c == '"'
+            if quoted && i < length(chars) && chars[i+1] == '"'
+                write(buf, '"')
+                i += 1
+            else
+                quoted = !quoted
+            end
+        elseif c == ',' && !quoted
+            push!(fields, String(take!(buf)))
+        elseif c != '\r'
+            write(buf, c)
+        end
+        i += 1
+    end
+    push!(fields, String(take!(buf)))
+    return fields
+end
+
+"""
+    build_run_constraints(graph, p) -> Constraints
+
+The constraints a [`derive_params`](@ref) result `p` asks for: the population
+constraint, per seat with `p.num_seats` seats, and the seat vector when
+`p.district_seats` sets one. The runner and the extension script share this.
+"""
+function build_run_constraints(graph, p)
+    constraints = initialize_constraints()
+    add_constraint!(constraints, PopulationConstraint(graph, p.num_seats, p.pop_dev))
+    p.district_seats === nothing || set_district_seats!(constraints, p.district_seats)
+    return constraints
+end
+
+"""
+    build_initial_partition(graph, constraints, p, rng) -> LinkCutPartition
+
+The plan a new chain starts from: the one in `p.initial_plan` when the config names
+one (see [`read_plan_csv`](@ref)), and otherwise one drawn at random with `rng`.
+"""
+function build_initial_partition(graph, constraints, p, rng)
+    p.initial_plan === nothing &&
+        return LinkCutPartition(graph, constraints, p.num_dists; rng=rng)
+    plan = read_plan_csv(p.initial_plan, graph.levels[end])
+    partition = try
+        LinkCutPartition(graph, constraints, plan; rng=rng)
+    catch err
+        err isa ArgumentError || rethrow()
+        error("the initial plan $(p.initial_plan) cannot be used: $(err.msg)")
+    end
+    partition.num_dists == p.num_dists || error(
+        "the initial plan $(p.initial_plan) has $(partition.num_dists) districts but " *
+        "the config asks for $(p.num_dists)")
+    return partition
 end
 
 """
@@ -582,6 +776,8 @@ function print_params(p)
             @show p.two_cycle_walk_frac, p.bud_share, p.bud_block
     end
     @show p.num_dists, p.pop_dev
+    p.district_seats === nothing || @show p.district_seats, p.num_seats
+    p.initial_plan === nothing || @show p.initial_plan
     @show p.atlasName
     @show p.node_data
     @show p.pctGraphPath

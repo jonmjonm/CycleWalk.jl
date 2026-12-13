@@ -229,6 +229,67 @@ else
                     expect_failure=true)
             end
 
+            # Multi-member districts, given on the command line: a run, its extension
+            # from the checkpoint, what is refused, and a new run from a CSV plan.
+            @testset "multi-member districts" begin
+                log_text() = read(joinpath(work, "script.log"), String)
+                function added(script, args)
+                    before = atlases()
+                    @test runs_cleanly(work, script, args)
+                    return joinpath(output, only(setdiff(atlases(), before)))
+                end
+                ct = joinpath("toml", "param_ct.toml")
+                seats = ["--set", "plans.district_seats=[2,2,1]"]
+
+                atlas = added("run_cyclewalk_toml.jl",
+                    vcat(ct, seats, "--set", "run.atlasNameBase=ct_seats",
+                         "--set", "run.save_checkpoint=true"))
+                @test endswith(atlas, "_seats2-2-1.jsonl.gz")
+                header = atlas_header(atlas)
+                @test header["districts"] == 3
+                @test header["district seats"] == [2, 2, 1]
+                @test header["representatives"] == 5
+                @test atlas_steps(atlas, 3)[2]
+
+                seg = added("run_cyclewalk_extend.jl",
+                    [atlas, "--add_cycle_walk_steps", "100", "--from_checkpoint"])
+                @test atlas_header(seg)["district seats"] == [2, 2, 1]
+                @test atlas_steps(seg, 3)[2]
+
+                # other seats than the checkpoint's, and the BUD walk, are refused
+                @test !runs_cleanly(work, "run_cyclewalk_extend.jl",
+                    [seg, "--add_cycle_walk_steps", "100", "--from_checkpoint",
+                     "--set", "plans.district_seats=[1,2,2]"]; expect_failure=true)
+                @test occursin("was saved with district seats", log_text())
+                @test !runs_cleanly(work, "run_cyclewalk_toml.jl",
+                    vcat(joinpath("toml", "param_ct_bud.toml"), seats);
+                    expect_failure=true)
+                @test occursin("works only with the cycle walk", log_text())
+
+                # a new run from the atlas' last plan, written as CSV; the seats are
+                # in another order, so the plan's districts are relabelled to fit
+                AIO = CycleWalk.AtlasIO
+                io = AIO.smartOpen(seg, "r")
+                last_map = AIO.nextMaps(AIO.openAtlas(io))[end]
+                close(io)
+                open(joinpath(work, "start.csv"), "w") do csv
+                    println(csv, "NAME,district")
+                    for ((name,), d) in last_map.districting
+                        println(csv, "\"", replace(name, "\"" => "\"\""), "\",", d)
+                    end
+                end
+                started = added("run_cyclewalk_toml.jl",
+                    [ct, "--set", "plans.district_seats=[1,2,2]",
+                     "--set", "plans.initial_plan=\"start.csv\"",
+                     "--set", "run.atlasNameBase=ct_start"])
+                header = atlas_header(started)
+                @test header["district seats"] == [1, 2, 2]
+                @test header["initial_plan"] == "start.csv"
+                @test header["initial_plan_sha256"] ==
+                      CycleWalk._graph_hash(joinpath(work, "start.csv"))
+                @test atlas_steps(started, 3)[2]
+            end
+
             @testset "AIS extension" begin
                 # 5 samples, annealed 20 steps each
                 shorten_config!(work, "param_ais_grid.toml",

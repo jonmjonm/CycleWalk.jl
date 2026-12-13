@@ -273,6 +273,58 @@ function match_labels_to_seats(dist_pops::AbstractVector{<:Real},
 end
 
 """
+    check_supplied_plan(base_graph, node_col, assignment)
+
+Throw an `ArgumentError` unless `assignment` (each node's one-tuple name, read from
+`node_col`, to its district) names every node of `base_graph` and no other, labels its
+districts `1:K`, and has every district connected.
+"""
+function check_supplied_plan(base_graph::BaseGraph, node_col::AbstractString,
+                             assignment::AbstractDict)
+    n = base_graph.num_nodes
+    dist = zeros(Int, n)
+    for ni in 1:n
+        key = (string(base_graph.node_attributes[ni][node_col]),)
+        haskey(assignment, key) ||
+            throw(ArgumentError("node $(key[1]) is missing from the plan"))
+        dist[ni] = assignment[key]
+    end
+    length(assignment) == n || throw(ArgumentError(
+        "the plan names $(length(assignment)) nodes but the graph has $n; " *
+        "some of its names are not nodes of the graph"))
+    labels = sort!(unique(dist))
+    K = length(labels)
+    labels == 1:K || throw(ArgumentError(
+        "the plan's districts must be labelled 1 to $K; it uses $labels"))
+
+    # count the connected pieces of each district
+    g = base_graph.simple_graph
+    pieces = zeros(Int, K)
+    seen = falses(n)
+    stack = Int[]
+    for start in 1:n
+        seen[start] && continue
+        d = dist[start]
+        pieces[d] += 1
+        seen[start] = true
+        push!(stack, start)
+        while !isempty(stack)
+            u = pop!(stack)
+            for v in neighbors(g, u)
+                (seen[v] || dist[v] != d) && continue
+                seen[v] = true
+                push!(stack, v)
+            end
+        end
+    end
+    split = findall(>(1), pieces)
+    isempty(split) || throw(ArgumentError(
+        "the plan's district$(length(split) > 1 ? "s" : "") $(join(split, ", ")) " *
+        "$(length(split) > 1 ? "are" : "is") not connected"))
+    return nothing
+end
+
+"""
     LinkCutPartition(graph::MultiLevelGraph, constraints, node_to_district;
                      rng=PCG.PCGStateOneseq(UInt64))
 
@@ -281,7 +333,8 @@ one-tuple id to its district (the form an Atlas records). The labels of
 `node_to_district` are kept, except that with a seat vector set (see
 [`set_district_seats!`](@ref)) districts whose population does not fit their label's
 seat count are relabelled to a label that fits. Throws an `ArgumentError` if the
-plan does not satisfy `constraints`.
+plan does not name every node exactly once, labels its districts other than `1:K`,
+has a district that is not connected, or does not satisfy `constraints`.
 """
 function LinkCutPartition(
     graph::MultiLevelGraph,
@@ -290,6 +343,7 @@ function LinkCutPartition(
     rng::AbstractRNG=PCG.PCGStateOneseq(UInt64),
 )
     assignment = Dict{Tuple{Vararg{String}}, Int}(node_to_district)
+    check_supplied_plan(graph.graphs_by_level[end], graph.levels[end], assignment)
     partition = LinkCutPartition(MultiLevelPartition(graph, assignment), rng)
     relabel_districts!(partition, assignment)      # keep the supplied labels
     if has_district_seats(constraints)

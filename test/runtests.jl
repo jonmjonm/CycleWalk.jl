@@ -163,6 +163,7 @@ tests = [
     "test_constraints",
     "test_district_seats",
     "test_district_seats_cycle_walk",
+    "test_district_seats_config", # uses helpers from test_district_seats
     "test_budgeted_region_constraint",
     "test_budgeted_region_mfr_translation",
     ]

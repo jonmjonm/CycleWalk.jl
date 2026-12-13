@@ -35,7 +35,8 @@ args[:cycle_walk_steps] === nothing || (params["mcmc"]["cycle_walk_steps"] = arg
 params["measure"]["gamma"]= args[:gamma]!=nothing ? args[:gamma] : get(params["measure"], "gamma", 0.0)
 params["measure"]["iso_weight"]= args[:iso_weight]!=nothing ? args[:iso_weight] : get(params["measure"], "iso_weight", 0.0)
 params["plans"]["pop_dev"]= args[:pop_dev]!=nothing ? args[:pop_dev] : params["plans"]["pop_dev"]
-params["plans"]["num_dists"]= args[:num_dists]!=nothing ? args[:num_dists] : params["plans"]["num_dists"]
+# num_dists may be absent when [plans] district_seats gives the districts
+args[:num_dists] === nothing || (params["plans"]["num_dists"] = args[:num_dists])
 params["run"]["run_diagnostics"]= args[:run_diagnostics]!=nothing ? args[:run_diagnostics] : params["run"]["run_diagnostics"]
 
 # ...then the generic overrides, which reach keys no flag above names. A key a flag
@@ -57,11 +58,14 @@ derived_params = derive_params(params, toml_config_file;
                                cli_overrides=cli_overrides)
 ensure_writable(derived_params.output_file_path, derived_params.io_mode;
                 overwrite=overwrite_output)
+# checked before the graph is built, so a wrong path stops the run at once
+derived_params.initial_plan === nothing || isfile(derived_params.initial_plan) ||
+    error("initial plan not found: $(derived_params.initial_plan)")
 
 @unpack gamma, iso_weight, cycle_walk_steps, two_cycle_walk_frac,
         outputDirectory, atlasNameBase, thread_id, cycle_walk_out_freq,
         map_directory, map_file, num_dists, pop_dev, node_data, pop_col,
-        geo_units, measure_scores, measure_specs, measure_params, writer_stats,
+        district_seats, num_seats, initial_plan, geo_units, measure_scores, measure_specs, measure_params, writer_stats,
         area_col, node_border_col,
         edge_perimeter_col, compress, output_districting, io_mode,
         description, atlas_format_version, rng_seed_base, blas_threads,

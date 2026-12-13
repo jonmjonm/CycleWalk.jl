@@ -82,6 +82,7 @@ cli!("run", "seed",          args[:seed])
 # ---------------------------------------------------------------------------
 # unpack (with defaults for optional keys)
 # ---------------------------------------------------------------------------
+refuse_plan_keys(params, "run_asmc_toml.jl")
 @unpack num_dists, pop_dev, pop_col, geo_units, node_data = params["plans"]
 @unpack map_directory, map_file = params["plans"]
 area_col           = get(params["plans"], "area_col", nothing)

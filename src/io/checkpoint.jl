@@ -65,7 +65,7 @@ end
 
 """
     save_checkpoint(path, partition, rng; step, proposal=nothing, graph_file=nothing,
-                    config=nothing, metadata=Dict())
+                    config=nothing, metadata=Dict(), district_seats=nothing)
 
 Write the state of a chain to `path`: the spanning forest, district labels and roots of
 `partition`, the state of `rng`, and `step`, the last step the chain ran (which need not
@@ -76,6 +76,9 @@ partition holds one that is in step with it. `proposal`, when given, is recorded
 on a different graph is refused. `config` (the run's TOML text) and `metadata` (any
 JSON-serializable entries) are stored as they are. The file is written beside `path`
 and moved into place, so an interrupted save leaves no partial checkpoint.
+`district_seats`, the seat vector of a multi-member run (`constraints.seats`, see
+[`set_district_seats!`](@ref)), is saved so that [`restore_partition`](@ref) can refuse
+to continue the chain with different seats.
 
 `rng` must be a `PCG.PCGStateOneseq(UInt64, …)`, as the runner scripts use. Restore
 with [`load_checkpoint`](@ref), [`restore_partition`](@ref) and [`restore_rng`](@ref).
@@ -88,7 +91,8 @@ function save_checkpoint(
     proposal::Union{Function, Vector, Nothing}=nothing,
     graph_file::Union{AbstractString, Nothing}=nothing,
     config::Union{AbstractString, Nothing}=nothing,
-    metadata::AbstractDict=Dict{String, Any}()
+    metadata::AbstractDict=Dict{String, Any}(),
+    district_seats::Union{Nothing, AbstractVector{<:Integer}}=nothing
 )
     rng isa typeof(PCG.PCGStateOneseq(UInt64, 0)) || throw(ArgumentError(
         "checkpoints support only the $CHECKPOINT_RNG generator, got $(typeof(rng))"))
@@ -120,6 +124,8 @@ function save_checkpoint(
         "graph_sha256"    => graph_file === nothing ? nothing : _graph_hash(graph_file),
         "node_col"        => partition.node_col,
         "num_dists"       => partition.num_dists,
+        "district_seats"  => district_seats === nothing ? nothing :
+                             Int[s for s in district_seats],
         "nodes"           => names,
         "districts"       => partition.node_to_dist,
         "district_roots"  => names[partition.district_roots],
@@ -205,21 +211,35 @@ function _restore_marked_tree!(partition, saved, index, mismatch)
 end
 
 """
-    restore_partition(checkpoint, graph; graph_file=nothing) -> LinkCutPartition
+    restore_partition(checkpoint, graph; graph_file=nothing, district_seats=nothing)
+        -> LinkCutPartition
 
 Rebuild the checkpointed `LinkCutPartition` on `graph`: the same spanning forest, with
 the same district labels and roots, and the same BUD marked tree if one was saved. Pass `graph_file`, the file `graph` was read from,
-to check it against the hash the checkpoint recorded. Throws an `ArgumentError` when the
-checkpoint does not fit the graph. The caller checks its constraints.
+to check it against the hash the checkpoint recorded. `district_seats` is the seat vector
+the restarted run uses (`constraints.seats`); it must be the one the checkpoint was
+saved with, `nothing` for a run without multi-member districts. Throws an
+`ArgumentError` when the checkpoint does not fit the graph or the seats. The caller
+checks its constraints.
 """
 function restore_partition(
     checkpoint::Checkpoint,
     graph::MultiLevelGraph;
-    graph_file::Union{AbstractString, Nothing}=nothing
+    graph_file::Union{AbstractString, Nothing}=nothing,
+    district_seats::Union{Nothing, AbstractVector{<:Integer}}=nothing
 )
     data = checkpoint.data
     mismatch(what) = throw(ArgumentError(
         "checkpoint $(checkpoint.path) does not match the graph: $what"))
+
+    # absent from checkpoints saved before multi-member districts: those had none
+    saved_seats = get(data, "district_seats", nothing)
+    saved_seats === nothing || (saved_seats = Int[Int(s) for s in saved_seats])
+    want_seats = district_seats === nothing ? nothing : Int[s for s in district_seats]
+    saved_seats == want_seats || throw(ArgumentError(
+        "checkpoint $(checkpoint.path) was saved with district seats " *
+        "$(something(saved_seats, "none")), but this run has " *
+        "$(something(want_seats, "none"))"))
 
     saved_hash = data["graph_sha256"]
     if graph_file !== nothing && saved_hash !== nothing
