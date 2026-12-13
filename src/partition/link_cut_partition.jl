@@ -196,7 +196,7 @@ function relabel_districts!(
     # perm[current label] = target label, read off node by node
     perm = zeros(Int, num_dists)
     for ni = 1:graph.num_nodes
-        key = (graph.node_attributes[ni][partition.node_col],)
+        key = (string(graph.node_attributes[ni][partition.node_col]),)
         haskey(node_to_district, key) ||
             throw(ArgumentError("node $key is missing from the assignment"))
         target = node_to_district[key]
