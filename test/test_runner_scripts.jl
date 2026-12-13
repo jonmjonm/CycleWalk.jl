@@ -256,15 +256,19 @@ else
                 @test atlas_header(seg)["district seats"] == [2, 2, 1]
                 @test atlas_steps(seg, 3)[2]
 
-                # other seats than the checkpoint's, and the BUD walk, are refused
+                # other seats than the checkpoint's are refused
                 @test !runs_cleanly(work, "run_cyclewalk_extend.jl",
                     [seg, "--add_cycle_walk_steps", "100", "--from_checkpoint",
                      "--set", "plans.district_seats=[1,2,2]"]; expect_failure=true)
                 @test occursin("was saved with district seats", log_text())
-                @test !runs_cleanly(work, "run_cyclewalk_toml.jl",
-                    vcat(joinpath("toml", "param_ct_bud.toml"), seats);
-                    expect_failure=true)
-                @test occursin("works only with the cycle walk", log_text())
+
+                # the cycle and BUD walks in turn, with seats
+                mixed = added("run_cyclewalk_toml.jl",
+                    vcat(joinpath("toml", "param_ct_cycle_bud.toml"), seats,
+                         "--set", "run.atlasNameBase=ct_seats_mixed"))
+                @test occursin("_seats2-2-1", basename(mixed))
+                @test atlas_header(mixed)["district seats"] == [2, 2, 1]
+                @test atlas_steps(mixed, 3)[2]
 
                 # a new run from the atlas' last plan, written as CSV; the seats are
                 # in another order, so the plan's districts are relabelled to fit

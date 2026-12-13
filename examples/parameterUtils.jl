@@ -62,8 +62,7 @@ function derive_params(
     # the one in front of the Polsby-Popper score — so read them off the measure
     # rather than out of a config key, which could say something the measure does not
     # (they tag the atlas name, and that tag has to be true).
-    district_seats === nothing ||
-        refuse_with_district_seats(walk, measure_specs)
+    district_seats === nothing || refuse_with_district_seats(measure_specs)
     gamma      = energy_weight(measure_specs, "get_log_spanning_forests",
                                measure_params)
     iso_weight = energy_weight(measure_specs, "get_isoperimetric_score",
@@ -227,16 +226,12 @@ end
 const ENERGIES_REFUSED_WITH_SEATS = ("build_coi_score", "build_mcd_score")
 
 """
-    refuse_with_district_seats(walk, measure_specs)
+    refuse_with_district_seats(measure_specs)
 
-Stop a run with `district_seats` that asks for something multi-member districts do not
-support yet: a walk other than the cycle walk, or an energy that assumes every district
-has the same ideal population.
+Stop a run with `district_seats` whose measure has an energy that assumes every
+district has the same ideal population.
 """
-function refuse_with_district_seats(walk, measure_specs)
-    walk == "cycle_walk" || error(
-        "plans.district_seats works only with the cycle walk for now; " *
-        "[mcmc] proposal = \"$walk\" does not support multi-member districts yet")
+function refuse_with_district_seats(measure_specs)
     for spec in measure_specs
         name = last(split(spec.name, '.'))
         name in ENERGIES_REFUSED_WITH_SEATS || continue

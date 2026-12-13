@@ -56,12 +56,10 @@ end
 
 @testset "what a seated run refuses" begin
     specs = [CycleWalk.EnergySpec("get_log_spanning_forests"; weight=1.0)]
-    @test refuse_with_district_seats("cycle_walk", specs) === nothing
-    @test_throws ErrorException refuse_with_district_seats("bud", specs)
-    @test_throws ErrorException refuse_with_district_seats("cycle_bud", specs)
+    @test refuse_with_district_seats(specs) === nothing
     for name in ("build_coi_score", "CycleWalk.build_mcd_score")
         @test_throws ErrorException refuse_with_district_seats(
-            "cycle_walk", [CycleWalk.EnergySpec(name; weight=0.5)])
+            [CycleWalk.EnergySpec(name; weight=0.5)])
     end
 
     # the other runners do not read the keys, so they refuse them
@@ -91,7 +89,8 @@ end
     delete!(params["mcmc"], "cycle_walk_steps")
     delete!(params["mcmc"], "two_cycle_walk_frac")
     delete!(params["run"], "cycle_walk_out_freq")
-    @test_throws ErrorException derive_params(params, "cfg.toml"; make_output_dir=false)
+    p = derive_params(params, "cfg.toml"; make_output_dir=false)
+    @test p.walk == "bud" && endswith(p.atlasName, "_budwalk_seats2-1-1.jsonl.gz")
 
     # without seats nothing changes
     params = TOML.parsefile(joinpath(dirname(testdir), "examples", "toml",

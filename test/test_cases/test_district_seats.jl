@@ -76,8 +76,6 @@ end
     add_constraint!(c_extra, PackRegionConstraint(small_square_graph, "county";
                                                   num_dists=4, unpack=1))
     @test_throws ArgumentError LinkCutPartition(small_square_graph, c_extra, 3)
-    # the BUD walk refuses seats until it supports them
-    @test_throws ArgumentError build_bud_walk(c)
 end
 
 @testset "supplied initial plan" begin

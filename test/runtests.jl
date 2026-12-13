@@ -164,6 +164,7 @@ tests = [
     "test_district_seats",
     "test_district_seats_cycle_walk",
     "test_district_seats_config", # uses helpers from test_district_seats
+    "test_district_seats_bud_walk", # uses helpers from the seat, cycle walk and mixed walk cases
     "test_budgeted_region_constraint",
     "test_budgeted_region_mfr_translation",
     ]

@@ -181,10 +181,14 @@ anywhere on the map.
   written for single-member districts takes seats from the command line alone:
   `--set 'plans.district_seats=[3,3,4,4]'` on the 14-district
   [`param_nc.toml`](../examples/toml/param_nc.toml).
-- The two-tree cycle walk keeps the sizes: merging a 4-seat and a 5-seat district and
-  splitting them again gives a 4-seat and a 5-seat district.
+- Every walk keeps the sizes. The two-tree cycle walk, merging a 4-seat and a 5-seat
+  district, splits them again into a 4-seat and a 5-seat district. The BUD walk,
+  cutting a cycle through several districts, gives back one district of each of their
+  seat counts, in any order around the cycle. `proposal = "bud"` and `"cycle_bud"` work
+  as without seats.
 - Each district label keeps its seat count for the whole run: label `d` always has
-  `district_seats[d]` seats. The Atlas header records `"district seats"` (the list, by
+  `district_seats[d]` seats. Among districts of the same seat count, a move gives each
+  new district the label of the old one it shares the most people with. The Atlas header records `"district seats"` (the list, by
   label), `"representatives"` (the sum), and `"district population bounds"` (each
   label's window). `"population bounds"` stays the bounds of one seat.
 - The windows of the seat counts in the list must not overlap, so that a district's
@@ -192,11 +196,11 @@ anywhere on the map.
   apart up to about `s = 24`. A run whose windows overlap is refused.
 - The initial plan is drawn by cutting random spanning trees until every piece fits a
   seat count, or read from a file (see the next section).
-- Without `district_seats` nothing changes, and the cycle walk runs exactly as before.
+- Without `district_seats` nothing changes: the walks run exactly as before.
 
-Not yet supported, and refused with an error before the graph is read: the BUD walk
-(`proposal = "bud"` or `"cycle_bud"`) and energies that compare districts with one
-ideal district population (`build_coi_score`, `build_mcd_score`). The AIS, annealed SMC
+Not yet supported, and refused with an error before the graph is read: energies that
+compare districts with one ideal district population (`build_coi_score`,
+`build_mcd_score`). The AIS, annealed SMC
 and parallel tempering runners refuse `district_seats` too. See
 [`examples/toml/param_nc_seats.toml`](../examples/toml/param_nc_seats.toml).
 
@@ -795,7 +799,6 @@ when restarting from an Atlas without a checkpoint.
 | `--change_target needs --mode segment` | A different measure goes in its own file. |
 | `plans.district_seats must be a non-empty array of positive integers` | e.g. `[4, 5, 5]`; quote it on the command line: `--set 'plans.district_seats=[4,5,5]'`. |
 | `plans.num_dists = …, but district_seats = … has … districts and … seats` | Leave `num_dists` out, or make it the number of districts or of seats. |
-| `plans.district_seats works only with the cycle walk for now` | The BUD walk does not support multi-member districts yet. |
 | `the energy "…" assumes every district has the same ideal population` | That energy cannot be used with `district_seats`. |
 | `population windows for … and … seats overlap` | `pop_dev` is too large for the largest seat count; see [Multi-member districts](#multi-member-districts). |
 | `plans.district_seats is read only by run_cyclewalk_toml.jl` | The AIS, SMC and PT runners do not support it (nor `initial_plan`). |
