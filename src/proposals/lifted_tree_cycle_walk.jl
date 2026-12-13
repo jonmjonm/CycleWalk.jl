@@ -484,7 +484,7 @@ function find_proposal_prob_ratio!(
     partition.node_to_dist_update .= partition.node_to_dist
     assign_district_map!(partition, collect(distPair), update = true)
 
-    new_cross_d_edg = Dict{Tuple{Int64,Int64}, Set{SimpleWeightedEdge}}()
+    new_cross_d_edg = Dict{Tuple{Int64,Int64}, Set{CrossDistrictEdge}}()
     find_cross_district_edges!(partition, collect(distPair), new_cross_d_edg,
                                update=true)
 
