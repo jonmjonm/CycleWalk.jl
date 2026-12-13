@@ -262,7 +262,9 @@ end
     find_candidate_cycle_cut_edges(cycle_weights, k, constraints)
 
 Return cycle edge indices that satisfy the cheaper `1..k-1` split-existence check
-implemented by [`edge_supports_all_k_splits`](@ref).
+implemented by [`edge_supports_all_k_splits`](@ref). All edges are checked in one
+pass by [`sweep_candidate_cut_edges`](@ref); its intervals are widened by a relative
+`1e-9`, so rounding never drops an edge that has a valid collection.
 """
 function find_candidate_cycle_cut_edges(
     cycle_weights::Vector{Float64},
@@ -284,15 +286,13 @@ function find_candidate_cycle_cut_edges(
 )::Vector{Int}
     @assert length(cycle_weights) >= 2 && districts >= 2
 
-    tot_pop = sum(cycle_weights)
-    candidates = Int[]
-    for ei in 1:length(cycle_weights)
-        if edge_supports_all_k_splits(cycle_weights, ei, districts, min_pop, 
-                                      max_pop, tot_pop)
-            push!(candidates, ei)
-        end
-    end
-    return candidates
+    # edge_supports_all_k_splits for every edge at once: t districts before the
+    # boundary and districts - t after it
+    total = sum(cycle_weights)
+    k = districts
+    windows = [[(max(t * min_pop, total - (k - t) * max_pop),
+                 min(t * max_pop, total - (k - t) * min_pop))] for t in 1:(k - 1)]
+    return sweep_candidate_cut_edges(cycle_weights, windows)
 end
 
 """

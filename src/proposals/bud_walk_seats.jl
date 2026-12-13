@@ -282,53 +282,20 @@ boundary must have its population before it in the window of `σ` seats and afte
 in the window of the other seats, for some `σ` in `sums[t]` (see
 [`achievable_seat_sums`](@ref)). Every edge with a valid collection passes, so the
 sampler, which keeps only the edges whose DP weight `Z[e]` is positive, does not
-depend on how many others pass.
-
-For each `(t, σ)` the allowed populations before the boundary form one interval
-`[L, U]`, so edge `e` passes it when some boundary's prefix sum lies in
-`pre[e+1] .+ [L, U]` on the doubled cycle. That window only moves forward with `e`,
-so one pointer that moves forward checks every edge in `O(m)`, instead of walking the
-cycle once per edge. The interval is widened by a relative `1e-9`, so that rounding
-never drops an edge that has a valid collection; at worst it lets one through that
-the DP then gives `Z[e] = 0`.
+depend on how many others pass. All edges are checked in one pass by
+[`sweep_candidate_cut_edges`](@ref).
 """
 function find_candidate_seated_cut_edges(
     cycle_weights::Vector{Float64},
     cls::SeatClasses,
 )::Vector{Int}
-    m = length(cycle_weights)
-    sums = achievable_seat_sums(cls)
     total = sum(cycle_weights)
-    pre = Vector{Float64}(undef, 2m + 1)
-    pre[1] = 0.0
-    for j in 1:2m
-        pre[j+1] = pre[j] + cycle_weights[mod1(j, m)]
-    end
-    slack = 1e-9 * max(total, 1.0)
-    passes = trues(m)
-    ok_t = falses(m)
-    for t in 1:(cls.districts - 1)
-        fill!(ok_t, false)
-        for σ in sums[t]
-            rest = cls.total_seats - σ
-            L = max(σ * cls.min_pop, total - rest * cls.max_pop) - slack
-            U = min(σ * cls.max_pop, total - rest * cls.min_pop) + slack
-            L <= U || continue
-            # boundaries of the cycle opened at e are pre[j] - pre[e+1] for
-            # j in e+2:e+m; j is the first of them at or above the window's start
-            j = 1
-            for e in 1:m
-                base = pre[e+1]
-                j = max(j, e + 2)
-                while j <= e + m && pre[j] < base + L
-                    j += 1
-                end
-                j <= e + m && pre[j] <= base + U && (ok_t[e] = true)
-            end
-        end
-        passes .&= ok_t
-    end
-    return findall(passes)
+    windows = [Tuple{Float64, Float64}[
+                   (max(σ * cls.min_pop, total - (cls.total_seats - σ) * cls.max_pop),
+                    min(σ * cls.max_pop, total - (cls.total_seats - σ) * cls.min_pop))
+                   for σ in sums_t]
+               for sums_t in achievable_seat_sums(cls)]
+    return sweep_candidate_cut_edges(cycle_weights, windows)
 end
 
 """

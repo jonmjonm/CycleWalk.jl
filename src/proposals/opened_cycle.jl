@@ -109,3 +109,56 @@ for an earlier `x' <= x`. Compares with `isless`, as `searchsortedlast` does.
     end
     return j
 end
+
+"""
+    sweep_candidate_cut_edges(cycle_weights, windows)
+
+The cycle edges `e` such that, going around the cycle from `e`, for every `t` some
+boundary (after `1..m-1` of the nodes that follow `e`) has the population before it in
+one of the intervals `windows[t]`. Both BUD prefilters are this check
+([`find_candidate_cycle_cut_edges`](@ref), [`find_candidate_seated_cut_edges`](@ref)):
+`windows[t]` holds, for each seat total `t` districts can have, the populations before
+a boundary that leave both sides in their windows.
+
+The window a boundary must hit is `pre[e+1] .+ [L, U]` on the doubled cycle's prefix
+sums `pre`, and it only moves forward with `e`, so one pointer that moves forward
+checks every edge in `O(m)` for each interval, instead of walking the cycle once per
+edge. The intervals are widened by a relative `1e-9`, so that rounding never drops an
+edge that has a valid collection; at worst it lets one through that the DP then gives
+`Z[e] = 0`.
+"""
+function sweep_candidate_cut_edges(
+    cycle_weights::Vector{Float64},
+    windows::Vector{Vector{Tuple{Float64, Float64}}},
+)::Vector{Int}
+    m = length(cycle_weights)
+    pre = Vector{Float64}(undef, 2m + 1)
+    pre[1] = 0.0
+    for j in 1:2m
+        pre[j+1] = pre[j] + cycle_weights[mod1(j, m)]
+    end
+    slack = 1e-9 * max(pre[m+1], 1.0)
+    passes = trues(m)
+    ok_t = falses(m)
+    for intervals in windows
+        fill!(ok_t, false)
+        for (lo, hi) in intervals
+            L = lo - slack
+            U = hi + slack
+            L <= U || continue
+            # boundaries of the cycle opened at e are pre[j] - pre[e+1] for
+            # j in e+2:e+m; j is the first of them at or above the window's start
+            j = 1
+            for e in 1:m
+                base = pre[e+1]
+                j = max(j, e + 2)
+                while j <= e + m && pre[j] < base + L
+                    j += 1
+                end
+                j <= e + m && pre[j] <= base + U && (ok_t[e] = true)
+            end
+        end
+        passes .&= ok_t
+    end
+    return findall(passes)
+end

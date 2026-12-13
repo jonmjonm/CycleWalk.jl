@@ -35,6 +35,24 @@ end
     @test !CycleWalk.edge_supports_all_k_splits(cycle_weights, 1, 4, 11.0, 12.0, total_pop)
     # k=3: 40 cannot be split into three districts of at most 12
     @test !CycleWalk.edge_supports_all_k_splits(cycle_weights, 1, 3, 8.0, 12.0, total_pop)
+
+    # the one-pass prefilter keeps exactly the edges the per-edge check keeps (integer
+    # populations and bounds, so its rounding slack cannot matter)
+    agree = true
+    for trial in 1:500
+        m = rand(rng, 2:40)
+        pops = Float64.(rand(rng, 0:6, m))
+        k = rand(rng, 2:5)
+        ideal = sum(pops) / k
+        tol = rand(rng, [0.0, 0.1, 0.3])
+        mn, mx = ceil((1 - tol) * ideal), floor((1 + tol) * ideal)
+        0 < mn <= mx || continue
+        total = sum(pops)
+        per_edge = [e for e in 1:m
+                    if CycleWalk.edge_supports_all_k_splits(pops, e, k, mn, mx, total)]
+        agree &= CycleWalk.find_candidate_cycle_cut_edges(pops, k, mn, mx) == per_edge
+    end
+    @test agree
 end
 
 @testset "cut_cross_district_edges!" begin
