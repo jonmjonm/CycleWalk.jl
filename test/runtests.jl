@@ -77,6 +77,9 @@ include(joinpath(testdir, "test_derived_columns.jl"))
 include(joinpath(testdir, "test_modify_edge_weights.jl"))
 include(joinpath(testdir, "test_config_helpers.jl"))
 include(joinpath(testdir, "test_extend.jl"))
+@testset verbose = true "vra" begin
+    include(joinpath(testdir, "test_vra.jl"))
+end
 include(joinpath(testdir, "test_docs_coverage.jl"))
 @testset verbose = true "observables_and_diagnostics" begin
     include(joinpath(testdir, "test_observables_diagnostics.jl"))
