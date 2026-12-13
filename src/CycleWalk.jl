@@ -15,6 +15,7 @@ import Combinatorics
 using Dates
 using AtlasIO
 using TOML
+using SHA: sha256
 using LinkCutTreesAugmented:
     Node,
     LinkCutTree,
@@ -30,6 +31,7 @@ using LinkCutTreesAugmented:
     path_children,
     first_path_child,
     next_path_sibling,
+    neighbors_huh,
     cc,
     nv_cc,
     get_connected_edge_list,
@@ -127,6 +129,14 @@ export AbstractGraph,
     stamp_execution_metadata!,
     collect_included_sources,
     write_header!,
+
+    # checkpoints
+    Checkpoint,
+    checkpoint_path,
+    save_checkpoint,
+    load_checkpoint,
+    restore_partition,
+    restore_rng,
 
     # mcmc
     run_metropolis_hastings!,
@@ -261,6 +271,7 @@ include("./measure/energy/split_unit_count_by_node.jl")
 include("./measure/energy/performant_vra_dists.jl")
 include("./measure/energy/log_linking_edges.jl")
 include("./measure/energy/log_district_trees.jl")
+include("./measure/energy/quotient_tree_data.jl")
 # include("./measure/energy/mcd_ousted_population.jl")
 # include("./measure/energy/vap_frac.jl")
 
@@ -283,6 +294,7 @@ include("./proposals/internal_forest_walk.jl")
 include("./proposals/bud_walk.jl")
 include("./chains/chain.jl")
 include("./chains/mcmc.jl")
+include("./chains/mixed_walk.jl")
 include("./chains/anneal_path.jl")
 include("./chains/annealed_importance_sampling.jl")
 include("./chains/annealed_smc.jl")
@@ -291,6 +303,8 @@ include("./chains/pt_backends.jl")
 include("./chains/parallel_tempering.jl")
 include("./chains/pt_heat_bath.jl")
 include("./io/run_metadata.jl")
+include("./io/checkpoint.jl")
+include("./io/atlas_check.jl")
 
 # include("./parallel_tempering_multiprocessing.jl")
 end # module

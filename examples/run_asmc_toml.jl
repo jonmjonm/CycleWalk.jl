@@ -102,16 +102,19 @@ measure_params = measure_parameters(params["measure"])
 # read off the measure, not out of a config key, so the atlas name cannot disagree
 gamma       = energy_weight(measure_specs, "get_log_spanning_forests", measure_params)
 iso_weight  = energy_weight(measure_specs, "get_isoperimetric_score",  measure_params)
-gamma_start = energy_weight_start(measure_specs, "get_log_spanning_forests",
-                                  measure_params)
-iso_start   = energy_weight_start(measure_specs, "get_isoperimetric_score",
-                                  measure_params)
-
 s = params["smc"]
 schedule_kind = get(s, "schedule", "fixed")
 temper_kind   = get(s, "temper", "linear")
 temper_kind in ("linear", "path") ||
     error("smc.temper must be \"linear\" or \"path\", got \"$temper_kind\"")
+apply_start_flag!(measure_specs, "get_log_spanning_forests", "gamma_start",
+                  args[:gamma_start], temper_kind; flag="--gamma-start")
+apply_start_flag!(measure_specs, "get_isoperimetric_score", "iso_start",
+                  args[:iso_start], temper_kind; flag="--iso-start")
+gamma_start = energy_weight_start(measure_specs, "get_log_spanning_forests",
+                                  measure_params)
+iso_start   = energy_weight_start(measure_specs, "get_isoperimetric_score",
+                                  measure_params)
 particles     = Int(get(s, "particles", 512))
 blocks        = Int(get(s, "blocks", 100))
 rejuv         = Int(get(s, "rejuv", 300))
@@ -130,6 +133,7 @@ writer_stats        = get(r, "writer_stats", ["get_isoperimetric_scores", "get_l
 seed                = UInt64(get(r, "seed", 0x5A1D0007))
 output_districting  = get(r, "output_districting", true)
 description         = get(r, "description", "")
+atlas_format_version = get(r, "atlas_format_version", 1)
 compress            = "compress" in keys(r) ? "." * r["compress"] : ""
 nthreads            = Threads.nthreads()
 
@@ -207,7 +211,8 @@ output_file_path = joinpath(outdir, atlasNameBase * tag * ".jsonl" * compress)
 ensure_writable(output_file_path, "w"; overwrite=overwrite_output)  # Writer defaults to "w"
 writer = Writer(measure, constraints, partition, output_file_path;
                 weight_type=Float64, output_districting=output_districting,
-                description=description, config_file=args[:toml_config_file])
+                description=description, config_file=args[:toml_config_file],
+                atlas_format_version=atlas_format_version)
 for stat in writer_stats
     push_writer!(writer, getfield(CycleWalk, Symbol(stat)))
 end

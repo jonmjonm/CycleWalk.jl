@@ -230,6 +230,10 @@ to satisfy that.
 
 ## Output files
 
+`[run] atlas_format_version` (`1`, the default, or `2`) sets the Atlas format version
+of every Atlas the run writes; see the
+[`[run]` reference](run_cyclewalk_toml.md#run--output-seeding-diagnostics).
+
 - `write_rungs = "target"` → one Atlas, the coldest rung's stream — the samples you
   actually want.
 - `write_rungs = "all"` → one Atlas per rung, filename suffixed `_beta1` … `_betaN`,

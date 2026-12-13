@@ -15,6 +15,14 @@
 # =============================================================================
 
 """
+The atlas parameter that says how the maps' weights are recorded. The annealed samplers
+(annealed importance sampling and annealed SMC) set it to `"logarithmic"`: each map's
+weight is the natural log of its importance weight. Without it, weights are plain
+(linear) weights, as in every other run, where each map weighs 1. AtlasUtilities reads it.
+"""
+const MAP_WEIGHTS_KEY = "map weights"
+
+"""
     describe_proposal(proposal) -> Any
 
 Human-readable description of a `run_*!` proposal argument: the proposal's registered
@@ -25,6 +33,13 @@ describe_proposal(proposal::Function) = proposal_name(proposal)
 function describe_proposal(proposal::Vector{Tuple{T, Function}}) where {T<:Real}
     return [Dict{String, Any}("weight" => w, "proposal" => proposal_name(f))
             for (w, f) in proposal]
+end
+
+# A mixed walk (see `run_mixed_walk!`): one entry per walk.
+function describe_proposal(walks::AbstractVector{<:NamedTuple})
+    return [Dict{String, Any}("share" => w.share, "block" => w.block,
+                              "proposal" => describe_proposal(w.proposal))
+            for w in walks]
 end
 
 # Label for one energy/score function: its measure description if set, else its name.
@@ -84,15 +99,44 @@ function metropolis_hastings_run_metadata(
 end
 
 """
+    CycleWalk.mixed_walk_run_metadata(walks, steps; seed=nothing, output_freq=250)
+
+Build the run-metadata dict for a mixed-walk run (`CycleWalk.run_mixed_walk!`), which
+stamps it automatically.
+"""
+function mixed_walk_run_metadata(
+    walks::AbstractVector{<:NamedTuple},
+    steps::Union{Integer, Tuple{Integer, Integer}};
+    seed=nothing,
+    output_freq::Int=250,
+)
+    params = Dict{String, Any}(
+        "function"    => "run_mixed_walk!",
+        "steps"       => _total_steps(steps),
+        "output_freq" => output_freq,
+        "proposal"    => describe_proposal(walks),
+        "threads"     => Threads.nthreads(),
+    )
+    _maybe_seed!(params, seed)
+    return Dict{String, Any}(
+        "chain.run"        => "mixed-walk metropolized CycleWalk",
+        "chain.parameters" => params,
+    )
+end
+
+"""
     annealed_importance_sampling_run_metadata(measure, total_steps,
         base_steps_per_sample, steps_per_annealing;
-        seed=nothing, path=nothing, proposal=nothing, ntasks=1, extra=Dict())
+        seed=nothing, path=nothing, proposal=nothing, ntasks=1, first_sample=1,
+        base_burn_in=0, extra=Dict())
 
 Build the run-metadata dict for an annealed-importance-sampling CycleWalk run
 ([`run_annealed_importance_sampling!`](@ref)). `run_annealed_importance_sampling!`
 stamps this automatically. The annealing-path endpoints (`weights_at(path, 0)` and
 `weights_at(path, 1)`, labelled by score) are recorded directly — `path` mirrors the
 driver's own default (`linear_path` from the target weights when `nothing`).
+`first_sample` (the number of the run's first sample, past 1 for an extension) and
+`base_burn_in` (base-chain steps before the first sample) are recorded too.
 
 Unlike AIS's old `modify_measure!` closure, an `AnnealPath` is introspectable by
 construction (the same seam `run_annealed_smc!` and `run_parallel_tempering!` use),
@@ -108,6 +152,8 @@ function annealed_importance_sampling_run_metadata(
     path::Union{AnnealPath, Function, Nothing}=nothing,
     proposal::Union{Function, Vector, Nothing}=nothing,
     ntasks::Int=1,
+    first_sample::Integer=1,
+    base_burn_in::Integer=0,
     extra::AbstractDict=Dict{String, Any}(),
 )
     scores, target_w = measure_scores_and_targets(measure)
@@ -121,6 +167,8 @@ function annealed_importance_sampling_run_metadata(
         "base_steps_per_sample" => base_steps_per_sample,
         "steps_per_annealing"   => steps_per_annealing,
         "n_samples"             => div(total_steps, base_steps_per_sample),
+        "first_sample"          => first_sample,
+        "base_burn_in"          => base_burn_in,
         "ntasks"                => ntasks,
         "threads"               => Threads.nthreads(),
         "weights.base"          => _label_weights(scores, weights_at(p, 0.0), measure),
@@ -132,6 +180,7 @@ function annealed_importance_sampling_run_metadata(
     return Dict{String, Any}(
         "chain.run"        => "annealed importance sampling CycleWalk",
         "chain.parameters" => params,
+        MAP_WEIGHTS_KEY    => "logarithmic",
     )
 end
 
@@ -164,7 +213,8 @@ schedule (fixed grid / adaptive tempering, with its resampling rule), the anneal
 endpoints (`weights_at(path, 0)` and `weights_at(path, 1)`, labelled by score), the
 walker count, rejuvenation/init lengths, and any post-anneal amplification settings are
 all recorded. `path` mirrors the driver's default (`linear_path` from the target weights
-when `nothing`).
+when `nothing`). `run_annealed_smc!` adds the run's final `logZ`, its estimate of
+`log(Z_target/Z_base)`, as `"chain.logZ"` before stamping.
 """
 function annealed_smc_run_metadata(
     measure::Measure,
@@ -204,6 +254,7 @@ function annealed_smc_run_metadata(
     return Dict{String, Any}(
         "chain.run"        => "annealed sequential monte carlo CycleWalk",
         "chain.parameters" => params,
+        MAP_WEIGHTS_KEY    => "logarithmic",
     )
 end
 

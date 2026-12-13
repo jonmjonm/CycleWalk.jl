@@ -202,10 +202,25 @@ way you would tune a thinning interval on any MH chain.
 
 ## Output files
 
+`[run] atlas_format_version` (`1`, the default, or `2`) sets the Atlas format version
+of the output file; see the
+[`[run]` reference](run_cyclewalk_toml.md#run--output-seeding-diagnostics).
+
 The filename tag encodes `particles`, `blocks`, `rejuv`, thread count, `temper` mode (if
 `"path"`), `collect_steps`/`collect_every` (if amplifying), and every `[measure]`
 parameter actually referenced — so two runs differing in any of these never collide, and
 a run that would overwrite an existing Atlas stops unless you pass `--overwrite`.
+
+Each map's weight is its particle's log importance weight, and the Atlas header says so
+with the parameter `"map weights": "logarithmic"`, which AtlasUtilities' `mapatlas`
+commands read.
+
+The Atlas header also records the run's estimate of `log(Z_target/Z_base)`, the `logZ` the
+script prints at the end, as the top-level parameter `"chain.logZ"`. The header is
+written when annealing finishes, just before the first map, so a run that stops
+partway leaves no header. Use this value rather than anything computed from the map
+weights. Each map's weight is its particle's log weight since the last resampling (0
+after a final one), so their mean does not estimate `logZ`.
 
 ## Overriding on the command line
 
@@ -218,6 +233,11 @@ Flags: `--schedule`, `--temper`, `--particles`, `--blocks`, `--rejuv`, `--init-s
 `--collect-steps`, `--collect-every`, `--no-resample-before-collect`, `--ess-frac`,
 `--ess-target`, `--gamma`, `--iso-weight`, `--gamma-start`, `--iso-start`, `--seed`,
 `--overwrite`. CLI flags win over the TOML file.
+
+`--gamma-start` and `--iso-start` set the `weight_start` of the spanning-forest and
+isoperimetric energies. They apply to `temper = "linear"`; the run stops if the measure
+lacks that energy, or under `temper = "path"`, unless a config expression names
+`gamma_start` or `iso_start` itself.
 
 ## Error messages and what they mean
 

@@ -1,0 +1,52 @@
+# Connecticut congressional plans (5 districts), sampled by the cycle walk and the BUD
+# walk taking turns, with edge weights that favor keeping counties together.
+#   julia --project=. run_cyclewalk_toml.jl toml/param_ct_cycle_bud.toml
+# Every key is documented in ../../docs/run_cyclewalk_toml.md
+
+[plans]
+pop_dev = 0.02
+num_dists = 5
+node_data=["COUNTY", "NAME", "POP20", "area", "border_length"]
+geo_units=["NAME"]
+pop_col="POP20"
+area_col="area"
+node_border_col="border_length"
+edge_perimeter_col="length"
+map_directory=["data","ct"]
+map_file="CT_pct20.json"
+
+# Divide the weight of every edge crossing a county line by cross_scale. This changes
+# the plans sampled only when gamma < 1; at gamma = 1 the weights cancel.
+[plans.edge_weights]
+column = "COUNTY"
+cross_scale = 10.0
+
+[mcmc]
+proposal = "cycle_bud"
+steps = 1e5                # chain steps (all of them, both walks)
+two_cycle_walk_frac = 0.1  # fraction of the cycle walk steps that use two trees
+bud_share = 0.2            # fraction of all steps that are BUD steps, on average
+bud_block = 100            # BUD steps run each time the BUD walk is picked
+# wilson_prob = 0.0        # chance of redrawing the marked tree before a step
+# updown_steps = 0         # heat-bath updates of the marked tree before a step
+
+[measure]
+gamma = 0.0
+iso_weight = 0.0
+
+[[measure.energy]]
+name = "get_log_spanning_forests"
+weight = "gamma"
+
+[[measure.energy]]
+name = "get_isoperimetric_score"
+weight = "iso_weight"
+
+[run]
+thread_id = 1
+atlasNameBase="ct_cycleBud"
+outputDirectory=["output","ct"]
+out_freq=1000              # chain steps
+writer_stats=["get_isoperimetric_scores","get_log_spanning_trees"]
+compress="gz"
+run_diagnostics=false

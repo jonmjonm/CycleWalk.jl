@@ -187,7 +187,10 @@ julia -t 4 run_ais_toml.jl toml/param_ais_ct.toml
 ```
 
 [`docs/run_ais_toml.md`](./docs/run_ais_toml.md) documents the `[ais]` table, the
-`linear`/`path` tempering modes, and the Amdahl-law scaling ceiling on `ntasks`.
+`linear`/`path` tempering modes, the Amdahl-law scaling ceiling on `ntasks`, and
+adding samples to a finished run with
+[`examples/run_ais_extend.jl`](./examples/run_ais_extend.jl), which continues the base
+chain from a checkpoint.
 
 ### Annealed Sequential Monte Carlo (SMC)
 

@@ -1,0 +1,44 @@
+# Small grid AIS config for smoke-testing run_ais_toml.jl and run_ais_extend.jl (10x10
+# grid, 3 districts).
+#   julia -t 2 run_ais_toml.jl toml/param_ais_grid.toml
+#   julia -t 2 run_ais_extend.jl output/grid/<atlas>.jsonl.gz --add_samples 10
+[plans]
+pop_dev = 0.02
+num_dists = 3
+node_data = ["node_name", "population", "area", "border_length", "county"]
+geo_units = ["node_name"]
+pop_col = "population"
+area_col = "area"
+node_border_col = "border_length"
+edge_perimeter_col = "length"
+map_directory = ["data", "grid"]
+map_file = "grid_graph_10_by_10.json"
+
+[measure]
+gamma = 0.25
+iso_weight = 0.3
+
+[[measure.energy]]
+name = "get_log_spanning_forests"
+weight = "gamma"
+
+[[measure.energy]]
+name = "get_isoperimetric_score"
+weight = "iso_weight"
+
+[ais]
+total_steps = 400            # base-chain steps (20 samples)
+base_steps_per_sample = 20   # base-chain steps between annealed samples
+steps_per_annealing = 50     # annealing steps per sample
+base_burn_in = 100           # base-chain steps before the first sample
+
+[run]
+thread_id = 1
+atlasNameBase = "grid"
+outputDirectory = ["output", "grid"]
+two_cycle_walk_frac = 0.1
+writer_stats = ["get_isoperimetric_scores"]
+compress = "gz"
+ntasks = 2
+save_checkpoint = true       # so run_ais_extend.jl can continue the base chain
+description = "grid annealed importance sampling smoke test"

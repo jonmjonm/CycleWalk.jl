@@ -158,3 +158,88 @@ include(joinpath(dirname(@__DIR__), "examples", "parameterUtils.jl"))
         end
     end
 end
+
+@testset "annealing start flags of the SMC runner" begin
+    forests, iso = "get_log_spanning_forests", "get_isoperimetric_score"
+    specs() = [EnergySpec(forests; weight="gamma"),
+               EnergySpec(iso; weight=0.3, weight_path="0.3*t")]
+    apply!(s, value, temper="linear"; energy=forests) =
+        apply_start_flag!(s, energy, "gamma_start", value, temper; flag="--gamma-start")
+
+    s = apply!(specs(), 0.5)
+    @test energy_weight_start(s, forests, Dict()) == 0.5
+    @test s[1].weight == "gamma"
+    # a linear run does not read weight_path, so the start replaces it
+    s = apply!(specs(), 0.1; energy=iso)
+    @test (s[2].weight_start, s[2].weight_path) == (0.1, nothing)
+    # no flag: nothing changes, under either temper
+    @test apply!(specs(), nothing, "path")[1].weight_start === nothing
+    # a flag that could have no effect is an error
+    @test_throws ArgumentError apply!(specs(), 0.5, "path")
+    @test_throws ArgumentError apply!(specs()[2:2], 0.5)
+    # a config that names the parameter already reads it from [measure]
+    named = [EnergySpec(forests; weight="gamma", weight_start="2*gamma_start")]
+    @test apply!(named, 0.5)[1].weight_start == "2*gamma_start"
+end
+
+@testset "walk, edge weight and graph settings of the TOML runners" begin
+    cycle = Dict{String, Any}(
+        "mcmc" => Dict{String, Any}("cycle_walk_steps" => 100,
+                                    "two_cycle_walk_frac" => 0.5),
+        "run"  => Dict{String, Any}("cycle_walk_out_freq" => 10))
+    w = walk_parameters(cycle)
+    @test (w.walk, w.steps, w.outfreq, w.length_key) ==
+          ("cycle_walk", 200, 20, "cycle_walk_steps")
+
+    bud = Dict{String, Any}(
+        "mcmc" => Dict{String, Any}("proposal" => "bud", "steps" => 1e3),
+        "run"  => Dict{String, Any}("out_freq" => 50))
+    w = walk_parameters(bud)
+    @test (w.walk, w.steps, w.outfreq, w.length_key) == ("bud", 1000, 50, "steps")
+    @test (w.wilson_prob, w.updown_steps) == (0.0, 0)
+    bud["mcmc"]["cycle_walk_steps"] = 5
+    @test_throws ErrorException walk_parameters(bud)
+    delete!(bud["mcmc"], "cycle_walk_steps")
+    bud["mcmc"]["bud_share"] = 0.2
+    @test_throws ErrorException walk_parameters(bud)
+    delete!(bud["mcmc"], "bud_share")
+    bud["mcmc"]["proposal"] = "bad"
+    @test_throws ErrorException walk_parameters(bud)
+
+    both = Dict{String, Any}(
+        "mcmc" => Dict{String, Any}("proposal" => "cycle_bud", "steps" => 1e3,
+                                    "two_cycle_walk_frac" => 0.1,
+                                    "bud_share" => 0.2, "bud_block" => 100),
+        "run" => Dict{String, Any}("out_freq" => 50))
+    w = walk_parameters(both)
+    @test (w.walk, w.steps, w.outfreq, w.length_key) ==
+          ("cycle_bud", 1000, 50, "steps")
+    @test (w.two_cycle_walk_frac, w.bud_share, w.bud_block) == (0.1, 0.2, 100)
+    for (key, value) in ("bud_share" => 1.0, "bud_block" => 0,
+                         "cycle_walk_steps" => 5)
+        bad = deepcopy(both)
+        bad["mcmc"][key] = value
+        @test_throws ErrorException walk_parameters(bad)
+    end
+
+    @test edge_weight_settings(Dict{String, Any}()) === nothing
+    table(t) = Dict{String, Any}("edge_weights" => Dict{String, Any}(t...))
+    @test edge_weight_settings(table(["column" => "county", "cross_scale" => 4])) ==
+          (column="county", cross_scale=4.0)
+    @test_throws ErrorException edge_weight_settings(table(["column" => "county"]))
+    @test_throws ErrorException edge_weight_settings(
+        table(["column" => "county", "cross_scale" => 0]))
+
+    # only edges that cross the column's boundaries are scaled
+    p = (pctGraphPath=small_square_json, pop_col="pop",
+         node_data=small_square_node_data, area_col="area",
+         node_border_col="border_length", edge_perimeter_col="length",
+         geo_units=["pct"], edge_weights=(column="county", cross_scale=4.0))
+    base_graph, graph = build_run_graph(Dict{String, Any}("plans" => Dict()), p)
+    sampled = graph.graphs_by_level[end]
+    county(i) = sampled.node_attributes[i]["county"]
+    w = sampled.simple_graph.weights
+    pairs = [(i, j) for i in 1:16 for j in 1:16 if w[i, j] != 0]
+    @test all(w[i, j] == (county(i) == county(j) ? 1.0 : 0.25) for (i, j) in pairs)
+    @test any(county(i) != county(j) for (i, j) in pairs)
+end
