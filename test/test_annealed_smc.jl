@@ -313,7 +313,10 @@ using Test
         @test get(acc, 12, 0.0)/tot > 0.4
         @test get(acc, 8, 0.0)/tot < 0.10
         l1 = sum(abs(get(acc, k, 0.0)/tot - truth[k]) for k in keys(truth))
-        @test l1 < 0.35
+        # The seed does not fix this draw across machines and Julia versions, so
+        # the limit has to cover the sampler's own scatter: over 800 seeds l1 had
+        # median 0.13 and maximum 0.43. A run that never anneals has l1 near 1.2.
+        @test l1 < 0.45
     end
 
     @testset "schedules are reusable across runs" begin
