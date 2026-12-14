@@ -28,7 +28,7 @@ julia --project=. run_cyclewalk_toml.jl toml/param_grid4x4.toml
 
 | Directory | Contents |
 | --- | --- |
-| [`toml/`](toml) | Ready-to-run configurations: 4×4, 8×8 and 10×10 grids, a 10×10 hex lattice, Connecticut precincts (plus `param_ct_bud.toml`, the BUD walk with county edge weights, and `param_ct_cycle_bud.toml`, which mixes it with the cycle walk), North Carolina precincts (`param_nc.toml`, demonstrates `[plans.derive]`), and the AIS/SMC/PT configs. |
+| [`toml/`](toml) | Ready-to-run configurations: 4×4, 8×8 and 10×10 grids, a 10×10 hex lattice, Connecticut precincts (plus `param_ct_bud.toml`, the BUD walk with county edge weights, and `param_ct_cycle_bud.toml`, which mixes it with the cycle walk), North Carolina precincts (`param_nc.toml`, demonstrates `[plans.derive]`; `param_nc_seats.toml`, 3 multi-member districts of 4, 5 and 5 seats), and the AIS/SMC/PT configs. |
 | `data/` | The graphs those configs read (`ct/`, `grid/`, `hex/`, `nc/`, `oh/`). |
 | `output/` | Where runs write their Atlas files, under the config's `outputDirectory`. |
 | [`validation/`](validation) | Cross-checks of the annealed samplers against a standard cycle walk; has its own README. |
@@ -44,6 +44,8 @@ tables:
   perimeter; how many districts, and how tightly their populations must balance. An
   optional `[plans.derive]` subtable computes a named column from others (e.g. a
   unique node name joined from columns that aren't unique alone) — see `param_nc.toml`.
+  `district_seats` makes districts multi-member (`param_nc_seats.toml`), and
+  `initial_plan` starts the chain from a plan read from a CSV file.
 - **`[mcmc]`** — how many cycle-walk steps to run, and what fraction of proposals are
   two-tree moves.
 - **`[measure]`** — the target distribution: named numeric parameters, plus one

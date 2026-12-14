@@ -9,7 +9,7 @@ using DataStructures:
 using Graphs
 using RandomNumbers
 using LinearAlgebra
-using SparseArrays: rowvals, nonzeros, nzrange, sparse
+using SparseArrays: rowvals, nonzeros, nzrange, sparse, SparseMatrixCSC
 using Hungarian
 import Combinatorics
 using Dates
@@ -92,6 +92,8 @@ export AbstractGraph,
     satisfies_constraint,
     satisfies_constraints,
     add_constraint!,
+    set_district_seats!,
+    has_district_seats,
     push_constraint!,
     AbstractConstraint,
     PopulationConstraint,
@@ -119,6 +121,7 @@ export AbstractGraph,
     UniqueCuttableEdgesDiagnostic,
     MaxSwappablePopulationDiagnostic,
     AvgSwappablePopulationDiagnostic,
+    BudDistrictCountDiagnostic,
     push_diagnostic!,
 
     # Writer
@@ -227,6 +230,17 @@ export AbstractGraph,
     # cluster graph
     cluster_base_graph
 
+"""
+    CrossDistrictEdge
+
+The type of the edges in `cross_district_edges` and in an [`Update`](@ref)'s
+`new_cross_d_edg`: a graph edge with `Int` ends and its `Float64` weight. The sets
+are typed with this concrete type rather than the abstract `SimpleWeightedEdge`, so
+that their elements are stored inline and reading, hashing and inserting them is
+resolved when the code is compiled instead of on every use.
+"""
+const CrossDistrictEdge = SimpleWeightedEdge{Int, Float64}
+
 include("./auxilary/random_extensions.jl")
 include("./auxilary/SimpleWeightedGraphs_BugFixes.jl")
 include("./utilities/array_utils.jl")
@@ -252,6 +266,7 @@ include("./measure/constraints/mfr_constraints_interpreter.jl")
 
 include("./partition/link_cut_partition.jl")
 include("./partition/mfr_partition_ext.jl")
+include("./partition/seated_initializer.jl")
 
 include("./measure/constraints/check_constraints.jl")
 
@@ -282,6 +297,7 @@ include("./diagnostics/delta_nodes.jl")
 include("./diagnostics/cuttable_edge_pairs.jl")
 include("./diagnostics/unique_cuttable_edges.jl")
 include("./diagnostics/swappable_pop.jl")
+include("./diagnostics/bud_district_counts.jl")
 
 include("./observables/node_counts.jl")
 include("./observables/partisan_lean.jl")
@@ -291,6 +307,8 @@ include("./io/writer.jl")
 
 include("./proposals/lifted_tree_cycle_walk.jl")
 include("./proposals/internal_forest_walk.jl")
+include("./proposals/opened_cycle.jl")
+include("./proposals/bud_walk_seats.jl")
 include("./proposals/bud_walk.jl")
 include("./chains/chain.jl")
 include("./chains/mcmc.jl")

@@ -14,6 +14,8 @@ reads.
 - [A minimal configuration, line by line](#a-minimal-configuration-line-by-line)
 - [Running the BUD walk](#running-the-bud-walk)
 - [Mixing the cycle walk and the BUD walk](#mixing-the-cycle-walk-and-the-bud-walk)
+- [Multi-member districts](#multi-member-districts)
+- [Starting from a given plan](#starting-from-a-given-plan)
 - [What the script does with it](#what-the-script-does-with-it)
 - [Configuration reference](#configuration-reference)
   - [`[plans]` — the map and the districts](#plans--the-map-and-the-districts)
@@ -117,7 +119,8 @@ out_freq = 1000        # chain steps
 The BUD walk is a single proposal covering both within-district and between-district
 moves, so there is no `two_cycle_walk_frac`, and lengths are plain chain steps.
 `cycle_walk_steps`, `two_cycle_walk_frac` and `cycle_walk_out_freq` are refused rather
-than ignored. `run_diagnostics` has no effect. Everything else in this document applies
+than ignored. `run_diagnostics` records district counts
+(see [`[run]`](#run--output-seeding-diagnostics)). Everything else in this document applies
 unchanged, including checkpoints. See
 [`examples/toml/param_ct_bud.toml`](../examples/toml/param_ct_bud.toml).
 
@@ -150,13 +153,86 @@ more than twice as much with blocks of 1.
 
 Lengths are chain steps, so `steps = 1e5` is not the same length as
 `cycle_walk_steps = 1e5`. `wilson_prob` and `updown_steps` apply to the BUD steps, and
-`run_diagnostics` to the cycle walk steps. See
+`run_diagnostics` covers both kinds of step. See
 [`examples/toml/param_ct_cycle_bud.toml`](../examples/toml/param_ct_cycle_bud.toml).
 
 Mix the walks this way, not by listing both in one proposal mixture for
 `run_metropolis_hastings!` or by running one after the other on the same partition:
 the BUD walk leaves bookkeeping that the cycle walk cannot use, which can stop a run or
 produce an invalid plan.
+
+## Multi-member districts
+
+`district_seats` gives each district a number of seats:
+
+```toml
+[plans]
+district_seats = [4, 5, 5]   # 3 districts electing 14 representatives
+pop_dev = 0.02               # per seat
+```
+
+Let `I` be the state's population divided by the number of seats, `sum(district_seats)`
+(not rounded). A district with `s` seats must have a population within `s·I·(1 ± pop_dev)`;
+precisely, `s` times the bounds a single seat has, `[ceil((1-pop_dev)·I), floor((1+pop_dev)·I)]`.
+Which district is where is not fixed: a plan needs one district of each listed size,
+anywhere on the map.
+
+- `num_dists` may be left out. If given, it must be the number of districts
+  (`length(district_seats)`) or the number of seats (`sum(district_seats)`), so a config
+  written for single-member districts takes seats from the command line alone:
+  `--set 'plans.district_seats=[3,3,4,4]'` on the 14-district
+  [`param_nc.toml`](../examples/toml/param_nc.toml).
+- Every walk keeps the sizes. The two-tree cycle walk, merging a 4-seat and a 5-seat
+  district, splits them again into a 4-seat and a 5-seat district. The BUD walk,
+  cutting a cycle through several districts, gives back one district of each of their
+  seat counts, in any order around the cycle. `proposal = "bud"` and `"cycle_bud"` work
+  as without seats.
+- Each district label keeps its seat count for the whole run: label `d` always has
+  `district_seats[d]` seats. Among districts of the same seat count, a move gives each
+  new district the label of the old one it shares the most people with. The Atlas header records `"district seats"` (the list, by
+  label), `"representatives"` (the sum), and `"district population bounds"` (each
+  label's window). `"population bounds"` stays the bounds of one seat.
+- The windows of the seat counts in the list must not overlap, so that a district's
+  population says how many seats it has. With `pop_dev = 0.02`, sizes `s` and `s+1` stay
+  apart up to about `s = 24`. A run whose windows overlap is refused.
+- The initial plan is drawn by cutting random spanning trees until every piece fits a
+  seat count, or read from a file (see the next section).
+- Without `district_seats` nothing changes: the walks run exactly as before.
+
+Not yet supported, and refused with an error before the graph is read: energies that
+compare districts with one ideal district population (`build_coi_score`,
+`build_mcd_score`). The AIS, annealed SMC
+and parallel tempering runners refuse `district_seats` too. See
+[`examples/toml/param_nc_seats.toml`](../examples/toml/param_nc_seats.toml).
+
+## Starting from a given plan
+
+`initial_plan` names a CSV file holding the plan the chain starts from, in place of a
+random one:
+
+```toml
+[plans]
+initial_plan = ["data", "nc", "start.csv"]   # or a single path string
+```
+
+The file needs a header row with a column named after the node column (the last entry of
+`geo_units`, e.g. `uid`) and a column `district`. Other columns are ignored, and fields
+may be double-quoted (needed when a name holds a comma):
+
+```
+uid,district
+"DAVIDSON_12,14",3
+ALAMANCE_01,1
+```
+
+Every node must appear exactly once, the districts must be numbered `1` to `num_dists`,
+each district must be connected, and the plan must satisfy the population constraint.
+The labels in the file are kept, except with `district_seats`: a district whose
+population does not fit its label's seat count is given a label that does. The path and
+a SHA-256 hash of the file are recorded in the header (`"initial_plan"`,
+`"initial_plan_sha256"`). `initial_plan` works with or without `district_seats`, and only
+for a new run: [extending a run](#extending-a-finished-run) starts from the atlas or a
+checkpoint.
 
 ## What the script does with it
 
@@ -171,10 +247,11 @@ graph JSON ──▶ BaseGraph ──▶ Graph ──▶ LinkCutPartition ──
    `pop_col`, `area_col`, `node_border_col` and `edge_perimeter_col` say which of them
    mean what. `geo_units` names the node-naming column(s).
 2. **Constraint.** One `PopulationConstraint(graph, num_dists, pop_dev)` — the only
-   constraint this runner installs. Others (region packing, district caps) need a
+   constraint this runner installs. With `district_seats` it is built for
+   `sum(district_seats)` seats and applied per seat. Others (region packing, district caps) need a
    script; see [`run_cyclewalk_ct.jl`](../examples/run_cyclewalk_ct.jl).
 3. **Initial plan.** A `LinkCutPartition` of `num_dists` districts drawn with the run's
-   RNG, satisfying the population constraint.
+   RNG, satisfying the population constraint, or the plan `initial_plan` names.
 4. **Proposals.** A mixture: `two_cycle_walk_frac` of proposals are two-tree cycle walks
    (moves that can change the districting), the rest are one-tree internal forest walks
    (moves that re-draw a district's spanning tree).
@@ -207,8 +284,10 @@ Types are TOML types. **Required** keys have no default; the run fails without t
 | --- | --- | --- | --- |
 | `map_directory` | array of strings | **required** | Path components of the directory holding the graph, relative to where you run the script. Joined with `joinpath`. |
 | `map_file` | string | **required** | Graph JSON file name. Missing file ⇒ the run stops before doing any work. |
-| `num_dists` | integer | **required** | Number of districts. |
-| `pop_dev` | float | **required** | Allowed fractional deviation from ideal district population — `0.02` is ±2%. |
+| `num_dists` | integer | **required** without `district_seats` | Number of districts. With `district_seats`, optional; see [Multi-member districts](#multi-member-districts). |
+| `pop_dev` | float | **required** | Allowed fractional deviation from ideal district population — `0.02` is ±2%. Per seat with `district_seats`. |
+| `district_seats` | array of integers | none | Seats of each district, e.g. `[4, 5, 5]`. See [Multi-member districts](#multi-member-districts). |
+| `initial_plan` | string or array of strings | none | CSV file of the plan to start from, as a path or path components. See [Starting from a given plan](#starting-from-a-given-plan). |
 | `node_data` | array of strings | **required** | Node columns read out of the JSON. Anything an energy, an observable or a column key below refers to must be listed here. |
 | `pop_col` | string | **required** | The population column. |
 | `geo_units` | array of strings | **required** | The node-naming column(s), finest last. Nearly every config is single-level, e.g. `["NAME"]`. |
@@ -361,7 +440,7 @@ Rules worth knowing:
 | `thread_id` | integer | **required** | Identifies this chain: it seeds the RNG (`rng_seed_base + 15123*thread_id`) and appears in the file name. Run the same config with different `thread_id`s for independent chains. |
 | `cycle_walk_out_freq` | integer | **required** | Record a plan every this many *two-tree* steps. (Cycle walk.) |
 | `out_freq` | integer | **required** for `bud`, `cycle_bud` | Record a plan every this many chain steps. |
-| `run_diagnostics` | boolean | **required** | `true` attaches acceptance ratios, cycle lengths and changed-node counts to the cycle-walk proposal; they are written alongside each recorded plan. |
+| `run_diagnostics` | boolean | **required** | `true` attaches acceptance ratios, cycle lengths and changed-node counts to the cycle-walk proposal, and district counts to the BUD walk (below); they are written alongside each recorded plan. |
 | `writer_stats` | array of strings | `[]` | Observables recorded with every plan — see [Observables you can record](#observables-you-can-record). Read from `[run]`; also accepted in `[plans]` for older configs. |
 | `compress` | string | *none* | Appended to `.jsonl` as an extension. `"gz"` writes `.jsonl.gz` (gzip); omit the key for plain `.jsonl`. |
 | `output_districting` | boolean | `true` | `false` drops the per-map node→district assignment, leaving only the recorded statistics. Much smaller files, but the plans themselves are gone — and a run cannot be extended from them. |
@@ -372,6 +451,12 @@ Rules worth knowing:
 | `save_checkpoint` | boolean | `false` | Save the chain's final state to `<atlas>.checkpoint.json` when the run finishes — see [Restarting from a checkpoint](#restarting-from-a-checkpoint). |
 | `checkpoint_tag` | string | *none* | Names the checkpoint `<atlas>.<tag>.checkpoint.json`, and turns `save_checkpoint` on unless that is set to `false`. Letters, digits, `_ - + .` only. |
 | `blas_threads` | integer | `0` | `0` leaves BLAS alone; a positive value pins BLAS threads. The spanning-forest log-determinant is BLAS-bound, so this can speed a single serial chain on large-district graphs. |
+
+For the BUD walk the record `(bud_walk,BudDistrictCountDiagnostic)` holds two tables,
+`proposed` and `accepted`, of `[k, j, count]` rows covering the steps since the previous
+recorded plan. `k` is the number of districts on the cycle (1 for a move inside one
+district) and `j` the number whose node sets differ under the proposed plan; `j = -1`
+means no plan was proposed (no valid cut, or a constraint failed).
 
 ## Energies you can name
 
@@ -471,7 +556,8 @@ The name is assembled so that two runs with different settings cannot land on on
 A BUD walk run has `_budwalk` (plus `_wilson<p>` or `_updown<n>` when set) in place of
 `_cyclewalkVS_2treeCycleWalk_<frac>`, and `[plans.edge_weights]` adds
 `_edge<column><cross_scale>`. A `cycle_bud` run has
-`_cyclebud<share>_block<n>_2treeCycleWalk_<frac>` there.
+`_cyclebud<share>_block<n>_2treeCycleWalk_<frac>` there. A run with `district_seats`
+adds `_seats<s1>-<s2>-…` after it, e.g. `_seats4-5-5`.
 
 The file lands in `joinpath(outputDirectory..., <name>)`.
 
@@ -482,7 +568,9 @@ The Atlas header records the measure's energies and weights, the constraints, th
 CycleWalk version, execution metadata (user, script name, and the script's own source),
 the full text of the config file, any command-line overrides, and:
 `popdev`, `toml_config_file`, `map_file`, `pop_col`, `geo_units`, `cycle_walk_steps`,
-`cycle_walk_out_freq`, `rng_seed_base`, `blas_threads`, `run_diagnostics`.
+`cycle_walk_out_freq`, `rng_seed_base`, `blas_threads`, `run_diagnostics`. A run with
+`district_seats` adds `district seats`, `representatives` and `district population
+bounds`, and one with `initial_plan` adds `initial_plan` and `initial_plan_sha256`.
 
 ## Overriding on the command line
 
@@ -623,8 +711,9 @@ written in the parent's Atlas format version, whatever `atlas_format_version` th
 ### Changing settings, and the check that stops a mistake
 
 Before sampling, the extension compares what it is about to run with the parent's header:
-the energies and their weights, the number of districts, the population bounds and the
-walk. If they differ it stops and says how.
+the energies and their weights, the number of districts, the population bounds, the
+district seats and the walk. If they differ it stops and says how. With
+`district_seats`, the last recorded plan must also fit each label's seats.
 
 | Flag of `run_cyclewalk_extend.jl` | Effect |
 | --- | --- |
@@ -660,7 +749,8 @@ julia --project=. run_cyclewalk_extend.jl output/ct/<atlas>.jsonl.gz \
 An Atlas alone does not hold the whole state of a chain. A checkpoint does: the spanning
 forest, district labels and roots, the BUD walk's marked tree if any, which walk was run (the extend script refuses another
 unless given `--force`), the RNG state, the last step run (which may be later
-than the last recorded map), and the config as run, command-line overrides included. It
+than the last recorded map), the district seats of a multi-member run (a restart with
+other seats is refused), and the config as run, command-line overrides included. It
 also keeps a hash of the graph file, so a restart on a changed map is refused. The map
 file itself is not stored, and is still needed.
 
@@ -714,6 +804,16 @@ when restarting from an Atlas without a checkpoint.
 | `--add_cycle_walk_steps does not apply to this run's walk` | Extending a `bud` or `cycle_bud` run takes `--add_steps`. |
 | `this would not continue the run in …` | The extension differs from the parent. See [the check](#changing-settings-and-the-check-that-stops-a-mistake). |
 | `--change_target needs --mode segment` | A different measure goes in its own file. |
+| `plans.district_seats must be a non-empty array of positive integers` | e.g. `[4, 5, 5]`; quote it on the command line: `--set 'plans.district_seats=[4,5,5]'`. |
+| `plans.num_dists = …, but district_seats = … has … districts and … seats` | Leave `num_dists` out, or make it the number of districts or of seats. |
+| `the energy "…" assumes every district has the same ideal population` | That energy cannot be used with `district_seats`. |
+| `population windows for … and … seats overlap` | `pop_dev` is too large for the largest seat count; see [Multi-member districts](#multi-member-districts). |
+| `plans.district_seats is read only by run_cyclewalk_toml.jl` | The AIS, SMC and PT runners do not support it (nor `initial_plan`). |
+| `initial plan not found: …` | The `initial_plan` path does not resolve from the current directory. |
+| `… needs a header row with the columns "…" and "district"` | The CSV's header must name the node column (last of `geo_units`) and `district`. |
+| `the initial plan … cannot be used: …` | A node is missing or unknown, districts are not numbered `1:num_dists`, a district is not connected, or a population does not fit. |
+| `checkpoint … was saved with district seats …` | Restart with the seats the chain was run with. |
+| `the atlas' last map does not fit plans.district_seats` | The config's seats are not the ones the atlas was sampled with. |
 | `derived column name "x" is not a string` / `derived column "x"'s expression … is not a string` | A `[plans.derive]` entry's name or expression isn't a TOML string. |
 | `derived column "x" collides with a column already on the graph …` | The name is already a raw column, or an earlier `[plans.derive]` entry in the same run. Pick a different name. |
 | `the expression "…" refers to "z", which is not a known column` | A `[plans.derive]` expression names a column that isn't one of the graph's raw columns — remember derived expressions can't reference each other, only raw columns. |

@@ -16,6 +16,7 @@ names none.
 """
 function ais_settings(params::AbstractDict)
     # [plans]
+    refuse_plan_keys(params, "the AIS runners")
     @unpack num_dists, pop_dev, pop_col, geo_units, node_data = params["plans"]
     @unpack map_directory, map_file = params["plans"]
     area_col           = get(params["plans"], "area_col", nothing)

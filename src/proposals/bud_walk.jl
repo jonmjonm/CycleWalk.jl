@@ -262,26 +262,37 @@ end
     find_candidate_cycle_cut_edges(cycle_weights, k, constraints)
 
 Return cycle edge indices that satisfy the cheaper `1..k-1` split-existence check
-implemented by [`edge_supports_all_k_splits`](@ref).
+implemented by [`edge_supports_all_k_splits`](@ref). All edges are checked in one
+pass by [`sweep_candidate_cut_edges`](@ref); its intervals are widened by a relative
+`1e-9`, so rounding never drops an edge that has a valid collection.
 """
 function find_candidate_cycle_cut_edges(
     cycle_weights::Vector{Float64},
     districts::Int,
     constraints::Constraints,
 )::Vector{Int}
+    return find_candidate_cycle_cut_edges(
+        cycle_weights, districts,
+        Float64(constraints.population_constraint.min_pop),
+        Float64(constraints.population_constraint.max_pop))
+end
+
+# the same, for district population bounds `[min_pop, max_pop]`
+function find_candidate_cycle_cut_edges(
+    cycle_weights::Vector{Float64},
+    districts::Int,
+    min_pop::Float64,
+    max_pop::Float64,
+)::Vector{Int}
     @assert length(cycle_weights) >= 2 && districts >= 2
 
-    min_pop = Float64(constraints.population_constraint.min_pop)
-    max_pop = Float64(constraints.population_constraint.max_pop)
-    tot_pop = sum(cycle_weights)
-    candidates = Int[]
-    for ei in 1:length(cycle_weights)
-        if edge_supports_all_k_splits(cycle_weights, ei, districts, min_pop, 
-                                      max_pop, tot_pop)
-            push!(candidates, ei)
-        end
-    end
-    return candidates
+    # edge_supports_all_k_splits for every edge at once: t districts before the
+    # boundary and districts - t after it
+    total = sum(cycle_weights)
+    k = districts
+    windows = [[(max(t * min_pop, total - (k - t) * max_pop),
+                 min(t * max_pop, total - (k - t) * min_pop))] for t in 1:(k - 1)]
+    return sweep_candidate_cut_edges(cycle_weights, windows)
 end
 
 """
@@ -294,9 +305,10 @@ split nodes `1..p` into `t` valid districts, where a way is weighted by the
 product of the inverse edge weights of its interior cuts (including the cut at
 `p` when `p < m`). Row `t` is only stored on the band `lo[t+1]:hi[t+1]` of
 boundaries that can lie on a full segmentation; row `t` is column `t+1` of `W`.
+`S` is a `Vector`, or for a cycle opened at an edge a [`ShiftedPrefix`](@ref).
 """
-struct CutTable
-    S::Vector{Float64}
+struct CutTable{V<:AbstractVector{Float64}}
+    S::V
     W::Matrix{Float64}
     lo::Vector{Int}
     hi::Vector{Int}
@@ -335,6 +347,22 @@ function build_cut_table(
     for i in 1:m
         S[i+1] = S[i] + node_pops[i]
     end
+    return build_cut_table_from_prefix(S, inv_edge_weights, k, pop_bounds)
+end
+
+"""
+    build_cut_table_from_prefix(S, inv_edge_weights, k, pop_bounds)
+
+[`build_cut_table`](@ref) from the path's prefix sums `S` (`S[p+1]` the population
+of nodes `1..p`, `S[1] == 0`) instead of its node populations.
+"""
+function build_cut_table_from_prefix(
+    S::AbstractVector{Float64},
+    inv_edge_weights::AbstractVector{<:Real},
+    k::Int,
+    pop_bounds::Tuple{Float64,Float64}
+)::Union{Nothing, CutTable}
+    m = length(S) - 1
     total = S[m+1]
 
     min_pop, max_pop = pop_bounds
@@ -355,11 +383,18 @@ function build_cut_table(
     W = zeros(Float64, maximum(hi .- lo) + 1, k + 1)
     W[1, 1] = 1.0
     for t in 1:k
+        # previous boundaries p with segment p+1..q in [min_pop, max_pop]: the
+        # search results move forward with q (see advance_first), so one binary
+        # search places each pointer at the start of the row
+        s0 = S[lo[t+1]+1]
+        ifirst = searchsortedfirst(S, s0 - max_pop)
+        ilast = searchsortedlast(S, s0 - min_pop)
         for q in lo[t+1]:hi[t+1]
             s = S[q+1]
-            # previous boundaries p with segment p+1..q in [min_pop, max_pop]
-            plo = max(searchsortedfirst(S, s - max_pop) - 1, lo[t])
-            phi = min(searchsortedlast(S, s - min_pop) - 1, hi[t], q - 1)
+            ifirst = advance_first(S, ifirst, s - max_pop)
+            ilast = advance_last(S, ilast, s - min_pop)
+            plo = max(ifirst - 1, lo[t])
+            phi = min(ilast - 1, hi[t], q - 1)
             acc = 0.0
             for p in plo:phi
                 acc += W[p - lo[t] + 1, t]
@@ -419,23 +454,22 @@ function select_next_cut(
 end
 
 """
-    rotated_cut_table(node_pops, inv_w, e, k, min_pop, max_pop)
+    rotated_cut_table(cycle::DoubledCycle, e, k, pop_bounds)
+    rotated_cut_table(node_pops, inv_w, e, k, pop_bounds)
 
 [`build_cut_table`](@ref) for the cycle cut open at edge `e`: the path starts at
-cycle node `mod1(e+1, m)`, and path edge `c` is cycle edge `mod1(e+c, m)`.
+cycle node `mod1(e+1, m)`, and path edge `c` is cycle edge `mod1(e+c, m)`. The path
+is read from the [`DoubledCycle`](@ref) without copying it; the second form builds
+the `DoubledCycle` of a cycle given by its node populations and inverse edge weights.
 """
-function rotated_cut_table(
-    node_pops::AbstractVector{<:Real},
-    inv_w::AbstractVector{<:Real},
-    e::Int,
-    k::Int,
-    pop_bounds::Tuple{Float64,Float64}
-)
-    m = length(node_pops)
-    rot_pops = [node_pops[mod1(e + r, m)] for r in 1:m]
-    rot_inv_w = [inv_w[mod1(e + c, m)] for c in 1:(m-1)]
-    return build_cut_table(rot_pops, rot_inv_w, k, pop_bounds)
-end
+rotated_cut_table(cycle::DoubledCycle, e::Int, k::Int,
+                  pop_bounds::Tuple{Float64,Float64}) =
+    build_cut_table_from_prefix(opened_prefix(cycle, e), opened_inv_w(cycle, e), k,
+                                pop_bounds)
+
+rotated_cut_table(node_pops::AbstractVector{<:Real}, inv_w::AbstractVector{<:Real},
+                  e::Int, k::Int, pop_bounds::Tuple{Float64,Float64}) =
+    rotated_cut_table(DoubledCycle(node_pops, inv_w), e, k, pop_bounds)
 
 """
     CycleCutData(node_pops, edge_weights, candidate_edges, districts, pop_bounds)
@@ -451,10 +485,18 @@ with `Z[e] == 0` cannot start any valid collection and are dropped from
 `feasible`. `D = Σ_feasible inv_w[e] * Z[e]` normalizes the first-edge draw.
 Everything here depends only on the cycle, so the same `CycleCutData` gives the
 forward and the reverse probability.
+
+With `seat_classes` (a [`SeatClasses`](@ref), for a cycle through districts of
+different seat counts) `min_pop` and `max_pop` are the bounds of one seat, and a
+valid collection gives each arc the seat count of one of the cycle's districts, in
+any order (see [`build_seated_cut_table`](@ref)).
+
+`cycle` is the [`DoubledCycle`](@ref) the DP tables read each opened path from.
 """
 struct CycleCutData
     node_pops::Vector{Float64}
     inv_w::Vector{Float64}
+    cycle::DoubledCycle
     cummulant::Vector{Float64}
     districts::Int
     path_len::Int
@@ -463,6 +505,7 @@ struct CycleCutData
     Z::Vector{Float64}
     feasible::Vector{Int}
     D::Float64
+    seat_classes::Union{Nothing, SeatClasses}
 end
 
 function CycleCutData(
@@ -470,38 +513,63 @@ function CycleCutData(
     edge_weights::AbstractVector{<:Real},
     candidate_edges::AbstractVector{Int},
     districts::Int,
-    pop_bounds::Tuple{Float64,Float64},
+    pop_bounds::Tuple{Float64,Float64};
+    seat_classes::Union{Nothing, SeatClasses}=nothing,
 )
     m = length(node_pops)
     @assert m >= 2 && districts >= 2
     pops = Float64.(node_pops)
     inv_w = [1.0 / w for w in edge_weights]
-
-    cummulant = zeros(Float64, m + 1)
-    for i in 1:m
-        cummulant[i+1] = cummulant[i] + pops[i]
-    end
+    cycle = DoubledCycle(pops, inv_w)
+    # the cycle's own prefix sums are the first m+1 of the doubled cycle's
+    cummulant = cycle.pre[1:(m+1)]
 
     Z = zeros(Float64, m)
     feasible = Int[]
+    cycle_cut_weights!(Z, feasible, cycle, candidate_edges, districts, pop_bounds,
+                       seat_classes)
+    D = sum(inv_w[e] * Z[e] for e in feasible; init=0.0)
+
+    return CycleCutData(pops, inv_w, cycle, cummulant, districts, m, pop_bounds[1],
+                        pop_bounds[2], Z, feasible, D, seat_classes)
+end
+
+# Z[e] for each candidate first edge e, and the feasible ones (Z[e] > 0)
+function cycle_cut_weights!(Z, feasible, cycle::DoubledCycle, candidate_edges,
+                            districts, pop_bounds, ::Nothing)
+    m = cycle.m
     for e in candidate_edges
-        dptable = rotated_cut_table(pops, inv_w, e, districts, pop_bounds)
+        dptable = rotated_cut_table(cycle, e, districts, pop_bounds)
         dptable === nothing && continue
         Z[e] = table_weight(dptable, districts, m)
         Z[e] > 0 && push!(feasible, e)
     end
-    D = sum(inv_w[e] * Z[e] for e in feasible; init=0.0)
+    return nothing
+end
 
-    return CycleCutData(pops, inv_w, cummulant, districts, m, pop_bounds[1],
-                        pop_bounds[2], Z, feasible, D)
+function cycle_cut_weights!(Z, feasible, cycle::DoubledCycle, candidate_edges,
+                            districts, pop_bounds, cls::SeatClasses)
+    m = cycle.m
+    for e in candidate_edges
+        tab = rotated_seated_cut_table(cycle, e, cls)
+        Z[e] = table_weight(tab, cls.nstates, m)
+        Z[e] > 0 && push!(feasible, e)
+    end
+    return nothing
 end
 
 """
-    CycleCutData(node_pops, districts, partition, constraints, path, edge)
+    CycleCutData(node_pops, districts, partition, constraints, path, edge,
+                 cycle_seats=nothing)
 
 Build the [`CycleCutData`](@ref) of the cycle formed by the tree `path` (cycle
 node `i` is `path[i]`) and the closing non-tree `edge`. The candidate first
 edges come from [`find_candidate_cycle_cut_edges`](@ref).
+
+`cycle_seats` lists the seat counts of the cycle's districts in a run with
+multi-member districts. When they are all `s`, the cycle is cut as without seats,
+with the window of `s` seats; otherwise the seated DP is used (see
+[`SeatClasses`](@ref)).
 """
 function CycleCutData(
     node_pops::AbstractVector{<:Real},
@@ -510,24 +578,34 @@ function CycleCutData(
     constraints::Constraints,
     path::AbstractVector{<:Node},
     edge::Tuple{Int, Int},
+    cycle_seats::Union{Nothing, Vector{Int}}=nothing,
 )
     m = length(node_pops)
     wmx = weights(partition.graph.simple_graph)
     edge_weights = [i < m ? wmx[path[i].vertex, path[i+1].vertex] :
                             wmx[edge[1], edge[2]] for i in 1:m]
-    pop_bounds = (Float64(constraints.population_constraint.min_pop),
-                  Float64(constraints.population_constraint.max_pop))
-    candidate_edges = find_candidate_cycle_cut_edges(node_pops, districts,
-                                                     constraints)
+    min_pop = Float64(constraints.population_constraint.min_pop)
+    max_pop = Float64(constraints.population_constraint.max_pop)
+    if cycle_seats === nothing || allequal(cycle_seats)
+        s = cycle_seats === nothing ? 1 : cycle_seats[1]
+        pop_bounds = (s * min_pop, s * max_pop)
+        candidate_edges = find_candidate_cycle_cut_edges(node_pops, districts,
+                                                         pop_bounds...)
+        return CycleCutData(node_pops, edge_weights, candidate_edges, districts,
+                            pop_bounds)
+    end
+    cls = SeatClasses(cycle_seats, min_pop, max_pop)
+    candidate_edges = find_candidate_seated_cut_edges(node_pops, cls)
     return CycleCutData(node_pops, edge_weights, candidate_edges, districts,
-                        pop_bounds)
+                        (min_pop, max_pop); seat_classes=cls)
 end
 
 """
     valid_cycle_boundaries(cut_data, boundaries)
 
 Whether `boundaries` are `districts` distinct cycle edges whose arcs all have
-population in `[min_pop, max_pop]`.
+population in `[min_pop, max_pop]` (with seat classes: whose arcs have, in some
+order, the seat counts of the cycle's districts).
 """
 function valid_cycle_boundaries(
     cut_data::CycleCutData,
@@ -538,9 +616,20 @@ function valid_cycle_boundaries(
     Bs = sort(boundaries)
     (allunique(Bs) && 1 <= Bs[1] && Bs[end] <= cut_data.path_len) || return false
     S = cut_data.cummulant
+    arc_pop(j) = j < k ? S[Bs[j+1]+1] - S[Bs[j]+1] : S[end] - S[Bs[k]+1] + S[Bs[1]+1]
+    cls = cut_data.seat_classes
+    if cls !== nothing
+        # one arc of each of the cycle's seat counts, in any order
+        used = zeros(Int, length(cls.sizes))
+        for j in 1:k
+            c = seat_class_of_pop(cls, arc_pop(j))
+            c == 0 && return false
+            used[c] += 1
+        end
+        return used == cls.counts
+    end
     for j in 1:k
-        a = Bs[j]
-        pop = j < k ? S[Bs[j+1]+1] - S[a+1] : S[end] - S[a+1] + S[Bs[1]+1]
+        pop = arc_pop(j)
         cut_data.min_pop <= pop <= cut_data.max_pop || return false
     end
     return true
@@ -600,13 +689,24 @@ function select_cycle_cuts(
     end
 
     # walk back through dp table of path opened at e to pick the marked cuts
-    dptab = rotated_cut_table(cut_data.node_pops, cut_data.inv_w, e,
-                              cut_data.districts,
+    marked_edges, walk_log_prob = walk_back_cuts(cut_data, cut_data.seat_classes,
+                                                 e, rng)
+    log_prob = log(cut_data.inv_w[e] * cut_data.Z[e]) - log(cut_data.D) +
+               walk_log_prob
+    sort!(marked_edges)
+    return (e, marked_edges), log_prob
+end
+
+# The marked cuts, drawn by walking back through the DP table of the cycle opened
+# at `e`, and the log-probability of the walk.
+function walk_back_cuts(cut_data::CycleCutData, ::Nothing, e::Int,
+                        rng::AbstractRNG)
+    dptab = rotated_cut_table(cut_data.cycle, e, cut_data.districts,
                               (cut_data.min_pop, cut_data.max_pop))
     @assert dptab !== nothing
     marked_edges = Int[]
     cur_ind = cut_data.path_len
-    log_prob = log(cut_data.inv_w[e] * cut_data.Z[e]) - log(cut_data.D)
+    log_prob = 0.0
     for t in cut_data.districts:-1:1
         step = select_next_cut(dptab, cur_ind, t, rng)
         @assert step !== nothing
@@ -616,8 +716,26 @@ function select_cycle_cuts(
                               mod1(e + step_ind, cut_data.path_len))
         cur_ind = step_ind
     end
-    sort!(marked_edges)
-    return (e, marked_edges), log_prob
+    return marked_edges, log_prob
+end
+
+function walk_back_cuts(cut_data::CycleCutData, cls::SeatClasses, e::Int,
+                        rng::AbstractRNG)
+    tab = rotated_seated_cut_table(cut_data.cycle, e, cls)
+    marked_edges = Int[]
+    cur_ind = cut_data.path_len
+    state = cls.nstates
+    log_prob = 0.0
+    while state != 1
+        step = select_next_seated_cut(tab, cur_ind, state, rng)
+        @assert step !== nothing
+        step_ind, state, step_log_prob = step
+        log_prob += step_log_prob
+        step_ind > 0 && push!(marked_edges,
+                              mod1(e + step_ind, cut_data.path_len))
+        cur_ind = step_ind
+    end
+    return marked_edges, log_prob
 end
 
 
@@ -721,6 +839,29 @@ function _assign_cycle_district_map!(
     return moved
 end
 
+# The labels of the pieces along the path of a seated BUD move, by
+# `seat_piece_labels`: piece `j` starts at `piece_starts[j]`, and without a closing
+# boundary the last piece is the first one continued across the closing edge.
+function seated_piece_labels(piece_starts, closing_is_boundary, labels, path,
+                             node_to_dist, cycle_weights, constraints)
+    m = length(path)
+    n = length(piece_starts)
+    piece_of = Vector{Int}(undef, m)
+    for j in 1:n
+        stop = j < n ? piece_starts[j+1] - 1 : m
+        piece_of[piece_starts[j]:stop] .= j
+    end
+    npieces = n
+    if !closing_is_boundary
+        piece_of[piece_starts[n]:m] .= 1
+        npieces = n - 1
+    end
+    label_of = seat_piece_labels(piece_of, npieces, labels, path, node_to_dist,
+                                 cycle_weights, constraints.seats,
+                                 constraints.population_constraint)
+    return [label_of[j == n && !closing_is_boundary ? 1 : j] for j in 1:n]
+end
+
 """
     update_log_proposal_ratio!(log_p, log_qtree_count_old, partition, path,
                                old_marked_edges, new_boundaries, links, cuts,
@@ -731,6 +872,8 @@ linked, so the lct holds the merged cycle tree. The proposed forest is reached b
 cutting the new boundaries that lie on the path and linking the closing edge if it
 is not a new boundary. Component `j` along the path takes the old label of piece
 `j` (the component joined across the closing edge takes the label of piece 0).
+With multi-member districts the labels are matched to the pieces by seat count and
+overlap instead (see [`seat_piece_labels`](@ref)), which needs `cycle_weights`.
 
 Returns `(log_p, update)` with `log_p` increased by
 `log_qtree_count_old - log_qtree_count_new`, or `(-Inf, nothing)` if the
@@ -748,7 +891,8 @@ function update_log_proposal_ratio!(
     links::Vector{Vector{Int}},
     cuts::Vector{Vector{Int}},
     constraints::Constraints,
-    marked_change=nothing,
+    marked_change=nothing;
+    cycle_weights::Union{Nothing, Vector{Float64}}=nothing,
 )
     m = length(path)
     nodes = partition.lct.nodes
@@ -764,9 +908,15 @@ function update_log_proposal_ratio!(
     new_path_cuts = sort([b for b in new_boundaries if b < m])
     closing_is_boundary = m in new_boundaries
     piece_starts = [1; [p + 1 for p in new_path_cuts]]
-    piece_labels = [labels[min(j, k)] for j in 1:length(piece_starts)]
-    # without a closing boundary the last piece is joined to piece 0 across `m`
-    !closing_is_boundary && (piece_labels[end] = labels[1])
+    if constraints.seats === nothing
+        piece_labels = [labels[min(j, k)] for j in 1:length(piece_starts)]
+        # without a closing boundary the last piece is joined to piece 0 across `m`
+        !closing_is_boundary && (piece_labels[end] = labels[1])
+    else
+        piece_labels = seated_piece_labels(piece_starts, closing_is_boundary, labels,
+                                           path, node_to_dist, cycle_weights,
+                                           constraints)
+    end
 
     old_roots = [partition.district_roots[d] for d in changed]
 
@@ -873,8 +1023,12 @@ function bud_walk!(
                                forbidden_edges=keys(tree_data.slot_of))
     d1 = partition.node_to_dist[edge[1]]
     d2 = partition.node_to_dist[edge[2]]
-    d1 == d2 && return internal_forest_walk!(partition, rng; 
-                                             diagnostics=diagnostics, edge=edge)
+    if d1 == d2
+        # applied here and returned as (0, nothing), so it counts as accepted here
+        record_bud_proposal!(diagnostics, 1, 0; accepted=true)
+        return internal_forest_walk!(partition, rng;
+                                     diagnostics=diagnostics, edge=edge)
+    end
 
     quotient_districts, quotient_slots = quotient_tree_path(tree_data, d1, d2)
     quotient_path = [QuotientPathVertex(d) for d in quotient_districts]
@@ -890,12 +1044,16 @@ function bud_walk!(
     path = get_cycle_path_for_edge!(partition, edge)
     cycle_weights = get_collapsed_cycle_weights_path(path, partition)
 
-    cut_data = CycleCutData(cycle_weights, dists_in_cycle, partition, 
-                            constraints, path, edge) # cached computations
+    # the seat counts of the cycle's districts, in a run with multi-member districts
+    cycle_seats = constraints.seats === nothing ? nothing :
+                  [constraints.seats[d] for d in quotient_districts]
+    cut_data = CycleCutData(cycle_weights, dists_in_cycle, partition,
+                            constraints, path, edge, cycle_seats) # cached computations
     new_edge_cuts = select_cycle_cuts(cut_data, rng)
     if new_edge_cuts === nothing
         cut_cross_district_edges!(partition, quotient_path, 
                                   specified_cross_edges)
+        record_bud_proposal!(diagnostics, dists_in_cycle, -1; accepted=false)
         return 0, nothing
     end
     (cut_e, new_marked_edges), log_prob_forward_mark = new_edge_cuts
@@ -930,6 +1088,7 @@ function bud_walk!(
 
     if length(links) == 0
         if isempty(marked_change[1])  # same tree and forest: nothing moves
+            record_bud_proposal!(diagnostics, dists_in_cycle, 0; accepted=true)
             cut_cross_district_edges!(partition, quotient_path,
                                       specified_cross_edges)
             return 0, nothing
@@ -950,16 +1109,26 @@ function bud_walk!(
                         same_cross_d_edg, false; marked_change=marked_change)
         cut_cross_district_edges!(partition, quotient_path,
                                   specified_cross_edges)
+        record_bud_proposal!(diagnostics, dists_in_cycle, 0)
         return exp(log_p), update
     end
     
     log_qtree_count_old = get_log_district_trees(partition)
     log_p, update = update_log_proposal_ratio!(
         log_p, log_qtree_count_old, partition, path, old_marked_edges,
-        vcat(cut_e, new_marked_edges), links, cuts, constraints, marked_change)
+        vcat(cut_e, new_marked_edges), links, cuts, constraints, marked_change;
+        cycle_weights=cycle_weights)
 
     cut_cross_district_edges!(partition, quotient_path, specified_cross_edges)
-    update === nothing && return 0, nothing
+    if update === nothing
+        record_bud_proposal!(diagnostics, dists_in_cycle, -1; accepted=false)
+        return 0, nothing
+    end
+    # counting scans every node, so only when the diagnostic is on
+    if diagnostics !== nothing && haskey(diagnostics, BudDistrictCountDiagnostic)
+        record_bud_proposal!(diagnostics, dists_in_cycle,
+                             count_changed_districts(partition))
+    end
     return exp(log_p), update
 end
 
@@ -971,12 +1140,20 @@ tree is cached in the partition ([`QuotientTreeData`](@ref)) and refreshed befor
 each step: with probability `wilson_prob` it is redrawn by Wilson's algorithm,
 otherwise it takes `updown_steps` heat-bath steps (default 0: `M` evolves only through
 accepted moves). A missing or out-of-sync tree is always redrawn by Wilson.
+
+With multi-member districts (see [`set_district_seats!`](@ref)) a move gives the cycle
+back one district of each seat count it had, in any order around the cycle, and each
+label keeps its seat count; among districts of one seat count, labels go to the new
+districts they overlap most. Throws an `ArgumentError` if the population windows of
+different seat counts overlap.
 """
 function build_bud_walk(
     constraints::Constraints;
     wilson_prob::Float64=0.0,
     updown_steps::Int=0,
 )
+    # multi-member districts: a district's population must tell its seat count
+    has_district_seats(constraints) && check_seat_windows_disjoint(constraints)
     f(p::LinkCutPartition,
       r::AbstractRNG;
       diagnostics::Union{Nothing, ProposalDiagnostics}=nothing) =

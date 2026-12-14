@@ -7,6 +7,7 @@
 # julia run_cyclewalk_toml.jl toml/param_ct_cycle_bud.toml
 # julia run_cyclewalk_toml.jl toml/param_grid10x10.toml
 # julia run_cyclewalk_toml.jl toml/param_hex10x10.toml
+# julia run_cyclewalk_toml.jl toml/param_nc_seats.toml     # multi-member districts
 # julia run_cyclewalk_toml.jl toml/param_grid4x4.toml --thread_id 200 --two_cycle_walk_frac .1 --cycle_walk_steps 1e4
 
 import Pkg
@@ -28,11 +29,17 @@ blas_threads > 0 && BLAS.set_num_threads(blas_threads)
 
 base_graph, graph = build_run_graph(params, derived_params)
 
-constraints = initialize_constraints()
-add_constraint!(constraints, PopulationConstraint(graph, num_dists, pop_dev))
+# the population constraint, per seat, and the seat vector of a multi-member run
+constraints = build_run_constraints(graph, derived_params)
 
 rng = PCG.PCGStateOneseq(UInt64, rng_seed)
-partition = LinkCutPartition(graph, constraints, num_dists; rng=rng);
+# a random plan, or the one [plans] initial_plan names
+partition = build_initial_partition(graph, constraints, derived_params, rng);
+# record where a supplied plan came from, so the run can be traced to its start
+if initial_plan !== nothing
+    ad_param["initial_plan"] = initial_plan
+    ad_param["initial_plan_sha256"] = CycleWalk._graph_hash(initial_plan)
+end
 
 proposal, main_walk = build_run_proposal(derived_params, constraints)
 
@@ -52,7 +59,7 @@ for stat in writer_stats
     push_writer!(writer, fnct)
 end
 
-run_diagnostics = build_run_diagnostics(derived_params, main_walk)
+run_diagnostics = build_run_diagnostics(derived_params, proposal, main_walk)
 
 walk_title = Dict("bud" => "the BUD walk", "cycle_walk" => "CycleWalk",
                   "cycle_bud" => "CycleWalk mixed with the BUD walk")[walk]
@@ -64,6 +71,9 @@ walk == "bud" ||
     println("Using $two_cycle_walk_frac fraction of two_cycle_walk proposals")
 println("Using $gamma gamma and $iso_weight iso_weight")
 println("Using $num_dists districts and $pop_dev population deviation")
+district_seats === nothing ||
+    println("Multi-member districts: seats $district_seats, $num_seats in all " *
+            "(population deviation per seat)")
 
 run_walk!(derived_params, partition, proposal, measure, steps, rng,
           writer=writer, output_freq=outfreq,
@@ -79,6 +89,7 @@ if checkpoint_file !== nothing
                     graph_file=pctGraphPath,
                     # the config as run, command-line overrides included
                     config=sprint(TOML.print, params),
+                    district_seats=district_seats,
                     metadata=Dict{String, Any}(
                         "atlas"                       => basename(output_file_path),
                         "atlas_date"                  => writer.atlas.date,

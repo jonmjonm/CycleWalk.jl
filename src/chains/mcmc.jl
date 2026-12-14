@@ -79,6 +79,7 @@ function run_metropolis_hastings!(
 
         if rand(rng) < p
             update_partition!(partition, update)
+            record_accepted!(proposal_diagnostics)
         end
         if mod(step, output_freq) == 0
             map = output(partition, measure, step, 0, writer, run_diagnostics;

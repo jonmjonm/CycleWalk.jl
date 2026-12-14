@@ -1,0 +1,51 @@
+# North Carolina's 14 representatives elected from 3 multi-member districts, of 4, 5
+# and 5 seats, sampled by the Metropolized Cycle Walk. Each district's population must
+# be within pop_dev per seat of its seats times the ideal population of one seat
+# (the state's population / 14). Everything else is as in param_nc.toml.
+#   julia --project=. run_cyclewalk_toml.jl toml/param_nc_seats.toml
+#   julia --project=. run_cyclewalk_toml.jl toml/param_nc_seats.toml --set plans.district_seats=[3,3,4,4]
+# To start from a given plan instead of a random one, add to [plans]
+#   initial_plan = ["data", "nc", "my_plan.csv"]   # columns uid, district
+# Every key is documented in ../../docs/run_cyclewalk_toml.md
+
+[plans]
+pop_dev = 0.02                 # per seat
+district_seats = [4, 5, 5]     # num_dists is length(district_seats) = 3
+node_data = ["county", "prec_id", "pop2020cen", "area", "border_length"]
+geo_units = ["uid"]
+pop_col = "pop2020cen"
+area_col = "area"
+node_border_col = "border_length"
+edge_perimeter_col = "length"
+map_directory = ["data", "nc"]
+map_file = "NC_pct21.json"
+
+[plans.derive]
+# prec_id alone repeats across counties; county * "_" * prec_id is unique per node.
+uid = "county * \"_\" * prec_id"
+
+[mcmc]
+cycle_walk_steps = 1e4
+two_cycle_walk_frac = 0.1
+
+[measure]
+gamma = 0.0
+iso_weight = 0.0
+
+[[measure.energy]]
+name = "get_log_spanning_forests"
+weight = "gamma"
+
+[[measure.energy]]
+name = "get_isoperimetric_score"
+weight = "iso_weight"
+
+[run]
+thread_id = 1
+atlasNameBase = "nc_seats_cycleWalk"
+outputDirectory = ["output", "nc"]
+cycle_walk_out_freq = 100
+writer_stats = ["get_isoperimetric_scores", "get_log_spanning_trees"]
+compress = "gz"
+run_diagnostics = false
+save_checkpoint = true

@@ -164,6 +164,10 @@ tests = [
     "test_mixed_walk", # uses helpers from the bud walk and weighted cases
     "test_two_tree_fraction", # uses helpers from the bud walk and polsby_popper cases
     "test_constraints",
+    "test_district_seats",
+    "test_district_seats_cycle_walk",
+    "test_district_seats_config", # uses helpers from test_district_seats
+    "test_district_seats_bud_walk", # uses helpers from the seat, cycle walk and mixed walk cases
     "test_budgeted_region_constraint",
     "test_budgeted_region_mfr_translation",
     ]

@@ -157,6 +157,16 @@ function Writer(
     min_pop = constraints.population_constraint.min_pop
     max_pop = constraints.population_constraint.max_pop
     atlasParam["population bounds"] = [min_pop, max_pop]
+    # Multi-member districts: label d always has seats[d] seats (the walks keep each
+    # label's seat count), so one list records it for every map. The population
+    # bounds above are then per seat; each district's own window is listed too.
+    if has_district_seats(constraints)
+        seats = constraints.seats
+        atlasParam["district seats"] = copy(seats)
+        atlasParam["representatives"] = sum(seats)
+        atlasParam["district population bounds"] =
+            [[s*min_pop, s*max_pop] for s in seats]
+    end
 
     # Standard Atlas parameter naming what each level of a district key refers to
     # (see AtlasIO's atlas_format.md). CycleWalk keys every map by a single node

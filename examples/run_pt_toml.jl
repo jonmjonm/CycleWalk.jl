@@ -68,6 +68,7 @@ cli!("run", "seed", args[:seed])
 # ---------------------------------------------------------------------------
 # [plans]
 # ---------------------------------------------------------------------------
+refuse_plan_keys(params, "run_pt_toml.jl")
 @unpack num_dists, pop_dev, pop_col, geo_units, node_data = params["plans"]
 @unpack map_directory, map_file = params["plans"]
 area_col           = get(params["plans"], "area_col", nothing)
