@@ -62,9 +62,11 @@ using Test
         @test length(log_weights) == 1
         expected = -get_log_energy(partition, measure)
         @test log_weights[1] ≈ expected
-        # direction: raising γ from 0 penalises this state (positive energy), so the
-        # importance weight must be < 1, i.e. log weight < 0
-        @test log_weights[1] < 0
+        # direction: raising γ from 0 never favours a state (its energy is >= 0), so
+        # the importance weight is at most 1, i.e. log weight <= 0. It is exactly 0
+        # when every district has a single spanning tree, which the base chain can
+        # land on, and the seed does not fix its state across machines.
+        @test log_weights[1] <= 0
     end
 
     # ------------------------------------------------------------------------
