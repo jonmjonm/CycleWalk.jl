@@ -141,6 +141,9 @@ end
     report = vra_report_fn(partition)
     @test report isa AbstractVector
     @test report[1] == 1        # first entry echoes the target-district count
+
+    # minority share is 4/16, so one of 4 districts
+    @test get_target_vra_districts(voting_base, 4, "totpop", "minpop") == 1
 end
 
 @testset "run diagnostics accumulate one value per step" begin
@@ -178,8 +181,8 @@ end
 
 # --- Known-broken exported API ----------------------------------------------
 # These exported functions currently throw `UndefVarError` because they reference
-# an undefined `LiftedTreeWalk` module (the geometry observables) or an undefined
-# `operate_on_attribute` (the VRA target helper). The `@test_broken` markers
+# an undefined `LiftedTreeWalk` module (the geometry observables). The
+# `@test_broken` markers
 # document the breakage and will flag (as "Unexpected Pass") once it is fixed.
 @testset "known-broken observables (documented)" begin
     partition, _, _ = fresh_partition(80808)
@@ -187,7 +190,4 @@ end
     @test_broken get_average_degrees(partition) isa AbstractVector
     @test_broken get_center_moments(partition) isa AbstractVector
     @test_broken get_center_leaves_moments(partition) isa AbstractVector
-
-    voting_base, _ = build_voting_graph()
-    @test_broken get_target_vra_districts(voting_base, 4, "totpop", "minpop") isa Integer
 end

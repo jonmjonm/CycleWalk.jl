@@ -351,8 +351,10 @@ function get_target_vra_districts(
     total_pop_col::String,
     mino_pop_col::String
 )
-    total_pop = operate_on_attribute(graph, total_pop_col, sum)
-    mino_pop = operate_on_attribute(graph, mino_pop_col, sum)
+    attribute_sum(col) = 
+        sum(graph.node_attributes[n][col] for n = 1:graph.num_nodes)
+    total_pop = attribute_sum(total_pop_col)
+    mino_pop = attribute_sum(mino_pop_col)
     return Int(floor(mino_pop/total_pop*num_dists))
 end
 
