@@ -280,7 +280,7 @@ function restore_partition(
     foreach(r -> evert!(lct.nodes[r]), roots)
 
     partition = LinkCutPartition(
-        num_dists, Dict{Tuple{Int,Int}, Set{SimpleWeightedEdge}}(), roots,
+        num_dists, Dict{Tuple{Int,Int}, Set{CrossDistrictEdge}}(), roots,
         Dict(r => d for (d, r) in enumerate(roots)),
         Dict{Union{DataType, Tuple{DataType, Tuple}}, AbstractEnergyData}(),
         zeros(Int, num_nodes), zeros(Int, num_nodes), lct, node_col, base_graph,

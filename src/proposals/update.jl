@@ -22,7 +22,7 @@ struct Update{T <: Int}
     changed_districts::Tuple{Vararg{Int64}}
     links::Vector{Vector{T}}
     cuts::Vector{Vector{T}}
-    new_cross_d_edg::Dict{Tuple{T,T}, Set{SimpleWeightedEdge}}
+    new_cross_d_edg::Dict{Tuple{T,T}, Set{CrossDistrictEdge}}
     swap_link11::Bool
     identifier::Vector{T}
     marked_change::Union{Nothing,
@@ -40,7 +40,7 @@ function Update(
     changed_districts::Tuple{Vararg{T}},
     links::Vector{Vector{T}},
     cuts::Vector{Vector{T}},
-    new_cross_d_edg::Dict{Tuple{T,T}, Set{SimpleWeightedEdge}},
+    new_cross_d_edg::Dict{Tuple{T,T}, Set{CrossDistrictEdge}},
     swap_link11::Bool;
     marked_change::Union{Nothing,
         Tuple{Vector{Tuple{Int,Int}}, Vector{Tuple{Int,Int}}}}=nothing

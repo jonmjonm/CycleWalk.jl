@@ -24,7 +24,7 @@ Construct one with the [`LinkCutPartition`](@ref) constructors rather than direc
 """
 mutable struct LinkCutPartition <: AbstractPartition
     num_dists::Int64
-    cross_district_edges::Dict{Tuple{Int64,Int64}, Set{SimpleWeightedEdge}}
+    cross_district_edges::Dict{Tuple{Int64,Int64}, Set{CrossDistrictEdge}}
     district_roots::Vector{Int64}
     roots_to_district::Dict{Int64, Int64}
     energy_data::Dict{Union{DataType, Tuple{DataType, Tuple}}, 
@@ -116,7 +116,7 @@ function LinkCutPartition(
     
     identifier = rand(rng, typemin(Int64):0)
     lcp = LinkCutPartition(partition.num_dists, 
-                           Dict{Tuple{Int64,Int64}, Set{SimpleWeightedEdge}}(),
+                           Dict{Tuple{Int64,Int64}, Set{CrossDistrictEdge}}(),
                            district_roots, roots_to_district, energy_data,
                            node_to_dist, node_to_dist_update, lct,
                            partition.graph.levels[1], base_graph,
@@ -270,7 +270,7 @@ weight matrix) so the boundary-finding BFS specializes and stays allocation-ligh
 function find_cross_district_edges!(
     lcp::LinkCutPartition,
     districts::Vector{Int} = collect(1:lcp.num_dists),
-    cross_district_edges::Dict{Tuple{Int,Int}, Set{SimpleWeightedEdge}} 
+    cross_district_edges::Dict{Tuple{Int,Int}, Set{CrossDistrictEdge}} 
     = lcp.cross_district_edges;
     update = false
 )
@@ -304,7 +304,7 @@ skipped. Returns `cross_district_edges`.
 function _find_cross_district_edges!(
     lcp::LinkCutPartition,
     districts::Vector{Int},
-    cross_district_edges::Dict{Tuple{Int,Int}, Set{SimpleWeightedEdge}},
+    cross_district_edges::Dict{Tuple{Int,Int}, Set{CrossDistrictEdge}},
     node_to_dist::Vector{Int},
     wmat,                       # SparseMatrixCSC; untyped so no SparseArrays import
     num_nodes::Int,
@@ -331,9 +331,9 @@ function _find_cross_district_edges!(
                     push!(queue, n)
                 else
                     dij = (min(di,dj), max(di, dj))
-                    edgeset = get!(() -> Set{SimpleWeightedEdge}(),
+                    edgeset = get!(() -> Set{CrossDistrictEdge}(),
                                    cross_district_edges, dij)
-                    push!(edgeset, SimpleWeightedEdge(v, n, w))
+                    push!(edgeset, CrossDistrictEdge(v, n, w))
                 end
             end
         end
@@ -375,10 +375,10 @@ function _find_cross_district_edges_moved(
         is_moved[v] = true
     end
 
-    new_cross_d_edg = Dict{Tuple{Int,Int}, Set{SimpleWeightedEdge}}()
+    new_cross_d_edg = Dict{Tuple{Int,Int}, Set{CrossDistrictEdge}}()
     for (key, edgeset) in lcp.cross_district_edges
         (key[1] in changed_districts || key[2] in changed_districts) || continue
-        kept = Set{SimpleWeightedEdge}()
+        kept = Set{CrossDistrictEdge}()
         for e in edgeset
             (is_moved[e.src] || is_moved[e.dst]) && continue
             push!(kept, e)
@@ -399,9 +399,9 @@ function _find_cross_district_edges_moved(
             dn == dv && continue
             # both ends moved: record the edge once, from the smaller vertex
             (is_moved[n] && n < v) && continue
-            edgeset = get!(() -> Set{SimpleWeightedEdge}(), new_cross_d_edg,
+            edgeset = get!(() -> Set{CrossDistrictEdge}(), new_cross_d_edg,
                            (min(dv, dn), max(dv, dn)))
-            push!(edgeset, SimpleWeightedEdge(v, n, w))
+            push!(edgeset, CrossDistrictEdge(v, n, w))
         end
     end
     return new_cross_d_edg

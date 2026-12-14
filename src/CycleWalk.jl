@@ -230,6 +230,17 @@ export AbstractGraph,
     # cluster graph
     cluster_base_graph
 
+"""
+    CrossDistrictEdge
+
+The type of the edges in `cross_district_edges` and in an [`Update`](@ref)'s
+`new_cross_d_edg`: a graph edge with `Int` ends and its `Float64` weight. The sets
+are typed with this concrete type rather than the abstract `SimpleWeightedEdge`, so
+that their elements are stored inline and reading, hashing and inserting them is
+resolved when the code is compiled instead of on every use.
+"""
+const CrossDistrictEdge = SimpleWeightedEdge{Int, Float64}
+
 include("./auxilary/random_extensions.jl")
 include("./auxilary/SimpleWeightedGraphs_BugFixes.jl")
 include("./utilities/array_utils.jl")
