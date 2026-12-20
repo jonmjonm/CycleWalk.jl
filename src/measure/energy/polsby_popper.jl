@@ -1,7 +1,8 @@
 """
     IsoperimetricData <: AbstractEnergyData
 
-Cache backing the isoperimetric (Polsby–Popper) energy. Stores each district's
+Cache backing the isoperimetric energy (the ratio `perimeter² / area`; see
+[`get_isoperimetric_scores`](@ref)). Stores each district's
 `areas` and `perimeters`, their proposed-update scratch buffers (with `-1.0` marking
 "not yet computed"), and the partition `identifier` last synced to.
 """
@@ -135,8 +136,9 @@ end
 """
     get_isoperimetric_scores(partition, districts=...; update=nothing)::Vector{Float64}
 
-Return each district's isoperimetric ratio `perimeter² / area` (an inverse
-Polsby–Popper compactness score; larger means less compact), using the cached
+Return each district's isoperimetric ratio `perimeter² / area` (larger means less
+compact; `4π` for a disc). This is not the Polsby–Popper score `4π·area / perimeter²`
+but `4π` divided by it, so the two order districts in opposite directions. Uses the cached
 [`IsoperimetricData`](@ref). With `update === nothing` the current partition is
 scored (refreshing the cache if stale); with an `update` the proposed values are
 computed into the scratch buffers for the requested districts.
@@ -186,7 +188,8 @@ end
 """
     get_isoperimetric_scores(node_to_dist, graph::BaseGraph, num_dists)::Vector{Float64}
 
-Partition-free isoperimetric (Polsby–Popper) scores `perimeter² / area` per district,
+Partition-free isoperimetric ratios `perimeter² / area` per district (`4π` divided by the
+Polsby–Popper score; larger means less compact),
 computed from just a node-to-district assignment and the base graph — no
 `LinkCutPartition`, and therefore no random spanning tree. This is the same
 quantity as [`set_areas_and_perimeters!`](@ref) plus the score formula, but the

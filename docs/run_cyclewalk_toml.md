@@ -291,7 +291,7 @@ Types are TOML types. **Required** keys have no default; the run fails without t
 | `node_data` | array of strings | **required** | Node columns read out of the JSON. Anything an energy, an observable or a column key below refers to must be listed here. |
 | `pop_col` | string | **required** | The population column. |
 | `geo_units` | array of strings | **required** | The node-naming column(s), finest last. Nearly every config is single-level, e.g. `["NAME"]`. |
-| `area_col` | string | `nothing` | Node area. Required by the Polsby-Popper compactness scores. |
+| `area_col` | string | `nothing` | Node area. Required by the isoperimetric compactness scores. |
 | `node_border_col` | string | `nothing` | Length of a node's boundary that lies on the outer boundary of the state. |
 | `edge_perimeter_col` | string | `nothing` | Edge column giving the perimeter shared by the edge's two nodes. |
 
@@ -467,9 +467,9 @@ An energy must return **one number** per call, with signature
 | Name | What it scores |
 | --- | --- |
 | `get_log_spanning_forests` | Log number of spanning forests of the districting — the default Cycle Walk energy. Its weight is conventionally called `gamma`. |
-| `get_isoperimetric_score` | Polsby-Popper compactness, summed over districts. Needs `area_col`, `node_border_col`, `edge_perimeter_col`. Its weight is conventionally called `iso_weight`. |
-| `get_log_district_trees` | Log number of spanning trees, summed over districts. |
-| `get_log_linking_edges` | Log number of edges linking district pairs. |
+| `get_isoperimetric_score` | Isoperimetric ratio `perimeter²/area`, summed over districts (larger = less compact; `4π` divided by Polsby-Popper). Needs `area_col`, `node_border_col`, `edge_perimeter_col`. Its weight is conventionally called `iso_weight`. |
+| `get_log_district_trees` | Log weighted number of spanning trees of the district quotient graph (one node per district, edge weights the total edge weight between districts). |
+| `get_log_linking_edges` | Sum over adjacent district pairs of the log of the total weight of the edges between them. |
 | `build_get_partisan_seats` | Builder: `args = [votes1_col, votes2_col]` gives the seats won by the first column's party. Both columns must appear in `node_data`. |
 
 Vector-valued functions (`get_isoperimetric_scores`, `get_log_spanning_trees`,
@@ -489,7 +489,7 @@ stored under its own name in that plan's Atlas record.
 | Name | Recorded value |
 | --- | --- |
 | `get_log_spanning_trees` | Log spanning-tree count, per district |
-| `get_isoperimetric_scores` | Polsby-Popper score, per district |
+| `get_isoperimetric_scores` | Isoperimetric ratio `perimeter²/area`, per district (larger = less compact; `4π`/Polsby-Popper) |
 | `get_isoperimetric_score` | The same, summed |
 | `get_log_spanning_forests` | Log spanning-forest count of the plan |
 | `get_log_district_trees` | Log district-tree count |

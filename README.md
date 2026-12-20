@@ -42,7 +42,7 @@ some return a **per-district vector**, others a **plan-wide scalar**.
 | Function | Meaning |
 |---|---|
 | `get_log_spanning_trees` | log number of spanning trees of each district |
-| `get_isoperimetric_scores` | per-district Polsby-Popper compactness |
+| `get_isoperimetric_scores` | per-district isoperimetric ratio perimeter²/area (larger = less compact; 4π / Polsby-Popper) |
 | `get_average_degrees` | mean node degree in each district's spanning tree |
 | `get_degree_distributions` | degree histogram per district |
 | `get_neighbor_lists` | adjacency lists per district |
